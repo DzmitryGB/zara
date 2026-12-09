@@ -16,7 +16,11 @@ pub struct VelloCpuRenderer {
 impl VelloCpuRenderer {
     pub fn new() -> Self {
         let t = TILE_SIZE as u16;
-        Self { ctx: RenderContext::new(t, t), resources: Resources::new(), pixmap: Pixmap::new(t, t) }
+        Self {
+            ctx: RenderContext::new(t, t),
+            resources: Resources::new(),
+            pixmap: Pixmap::new(t, t),
+        }
     }
 }
 
@@ -55,7 +59,8 @@ impl Renderer for VelloCpuRenderer {
 
         // Opaque white background (skipped for overlay layers, which start transparent).
         if !req.transparent {
-            self.ctx.set_paint(AlphaColor::<Srgb>::from_rgba8(255, 255, 255, 255));
+            self.ctx
+                .set_paint(AlphaColor::<Srgb>::from_rgba8(255, 255, 255, 255));
             self.ctx.fill_rect(&KRect::new(
                 query.x0 as f64,
                 query.y0 as f64,
@@ -72,7 +77,8 @@ impl Renderer for VelloCpuRenderer {
                 continue;
             }
             let [r, g, b, a] = obj.color;
-            self.ctx.set_paint(AlphaColor::<Srgb>::from_rgba8(r, g, b, a));
+            self.ctx
+                .set_paint(AlphaColor::<Srgb>::from_rgba8(r, g, b, a));
             match &obj.path {
                 Some(p) => self.ctx.fill_path(p),
                 None => self.ctx.fill_rect(&KRect::new(

@@ -23,8 +23,8 @@ use std::time::Instant;
 
 use zara_render::kurbo::{Ellipse, Shape};
 use zara_render::{
-    Generation, PathObj, Rect, ReferenceRenderer, Renderer, Scene, TileCache, TileKey,
-    TilePool, TileRequest, VelloCpuRenderer, TILE_SIZE,
+    Generation, PathObj, Rect, ReferenceRenderer, Renderer, Scene, TileCache, TileKey, TilePool,
+    TileRequest, VelloCpuRenderer, TILE_SIZE,
 };
 
 const VIEW_W: f32 = 1920.0;
@@ -48,7 +48,15 @@ impl XorShift {
 }
 
 fn random_scene(n: usize, ellipses: bool) -> Scene {
-    region_scene(n, ellipses, 0x9E37_79B9_7F4A_7C15, WORLD_W, WORLD_H, 0.0, 0.0)
+    region_scene(
+        n,
+        ellipses,
+        0x9E37_79B9_7F4A_7C15,
+        WORLD_W,
+        WORLD_H,
+        0.0,
+        0.0,
+    )
 }
 
 /// `n` random shapes inside the `w`x`h` region at (`ox`, `oy`).
@@ -63,10 +71,23 @@ fn region_scene(n: usize, ellipses: bool, seed: u64, w_: f32, h_: f32, ox: f32, 
             let c = rng.next();
             let color = [c as u8, (c >> 8) as u8, (c >> 16) as u8, 255];
             if ellipses {
-                let e = Ellipse::new(((x + w / 2.0) as f64, (y + h / 2.0) as f64), ((w / 2.0) as f64, (h / 2.0) as f64), 0.0);
+                let e = Ellipse::new(
+                    ((x + w / 2.0) as f64, (y + h / 2.0) as f64),
+                    ((w / 2.0) as f64, (h / 2.0) as f64),
+                    0.0,
+                );
                 PathObj::from_path(i as u64, e.to_path(0.1), color)
             } else {
-                PathObj::rect(i as u64, Rect { x0: x, y0: y, x1: x + w, y1: y + h }, color)
+                PathObj::rect(
+                    i as u64,
+                    Rect {
+                        x0: x,
+                        y0: y,
+                        x1: x + w,
+                        y1: y + h,
+                    },
+                    color,
+                )
             }
         })
         .collect();
@@ -120,7 +141,9 @@ fn main() {
     let drag_count: usize = arg("--drag-count", 1000);
     let threads: usize = arg(
         "--threads",
-        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1),
     );
     let backend = str_arg("--backend", "vello_cpu");
     let mode_name = str_arg("--mode", "cold");
@@ -146,9 +169,22 @@ fn main() {
     let ellipses = str_arg("--shape", "ellipse") == "ellipse";
     let scene = Arc::new(random_scene(paths, ellipses));
     // Drag selection: N shapes inside the initial viewport (world origin).
-    let selection = Arc::new(region_scene(drag_count, ellipses, 0xD1CE_F00D_1234_5678, VIEW_W, VIEW_H, 0.0, 0.0));
+    let selection = Arc::new(region_scene(
+        drag_count,
+        ellipses,
+        0xD1CE_F00D_1234_5678,
+        VIEW_W,
+        VIEW_H,
+        0.0,
+        0.0,
+    ));
     let sel_bounds = {
-        let mut b = Rect { x0: f32::MAX, y0: f32::MAX, x1: f32::MIN, y1: f32::MIN };
+        let mut b = Rect {
+            x0: f32::MAX,
+            y0: f32::MAX,
+            x1: f32::MIN,
+            y1: f32::MIN,
+        };
         for o in &selection.objects {
             b = Rect {
                 x0: b.x0.min(o.bounds.x0),
@@ -176,17 +212,30 @@ fn main() {
             Mode::Zoom => {
                 let k = (t * std::f32::consts::TAU).cos() * -0.5 + 0.5; // 0..1..0
                 let sc = 0.5 * 4.0_f32.powf(k);
-                (sc, WORLD_W / 2.0 - VIEW_W / 2.0 / sc, WORLD_H / 2.0 - VIEW_H / 2.0 / sc, (0.0, 0.0))
+                (
+                    sc,
+                    WORLD_W / 2.0 - VIEW_W / 2.0 / sc,
+                    WORLD_H / 2.0 - VIEW_H / 2.0 / sc,
+                    (0.0, 0.0),
+                )
             }
             // Selection oscillates +-400 px horizontally, +-200 px vertically.
             Mode::Drag => (
                 1.0,
                 0.0,
                 0.0,
-                (400.0 * (t * 6.0 * std::f32::consts::TAU).sin(), 200.0 * (t * 4.0 * std::f32::consts::TAU).sin()),
+                (
+                    400.0 * (t * 6.0 * std::f32::consts::TAU).sin(),
+                    200.0 * (t * 4.0 * std::f32::consts::TAU).sin(),
+                ),
             ),
         };
-        let view = Rect { x0: view_x, y0: view_y, x1: view_x + VIEW_W / scale, y1: view_y + VIEW_H / scale };
+        let view = Rect {
+            x0: view_x,
+            y0: view_y,
+            x1: view_x + VIEW_W / scale,
+            y1: view_y + VIEW_H / scale,
+        };
 
         let start = Instant::now();
         if matches!(mode, Mode::Cold | Mode::Zoom) {
@@ -206,8 +255,14 @@ fn main() {
             let (vx0, vx1, vy0, vy1) = tile_range(view, scale);
             for ty in ty0.max(vy0)..=ty1.min(vy1) {
                 for tx in tx0.max(vx0)..=tx1.min(vx1) {
-                    let key = TileKey { zoom_level: 0, x: tx, y: ty };
-                    let req = TileRequest::new(key, scale).with_offset(offset.0, offset.1).as_layer();
+                    let key = TileKey {
+                        zoom_level: 0,
+                        x: tx,
+                        y: ty,
+                    };
+                    let req = TileRequest::new(key, scale)
+                        .with_offset(offset.0, offset.1)
+                        .as_layer();
                     pool.submit(selection.clone(), req, gen.token());
                     pending += 1;
                 }
@@ -218,7 +273,11 @@ fn main() {
             let zoom_level = if mode == Mode::Zoom { f as i32 } else { 0 };
             for ty in ty0..=ty1 {
                 for tx in tx0..=tx1 {
-                    let key = TileKey { zoom_level, x: tx, y: ty };
+                    let key = TileKey {
+                        zoom_level,
+                        x: tx,
+                        y: ty,
+                    };
                     if cache.get(&key).is_none() {
                         pool.submit(scene.clone(), TileRequest::new(key, scale), gen.token());
                         pending += 1;
@@ -242,19 +301,33 @@ fn main() {
     let first_ms = frame_ms[0];
     frame_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
     submit_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let detail = if mode == Mode::Drag { format!(" drag-objects={drag_count}") } else { String::new() };
+    let detail = if mode == Mode::Drag {
+        format!(" drag-objects={drag_count}")
+    } else {
+        String::new()
+    };
     println!(
         "backend={} mode={} threads={} paths={}{} frames={} tiles/frame={:.1}",
-        backend, mode_name, threads, paths, detail, frames,
+        backend,
+        mode_name,
+        threads,
+        paths,
+        detail,
+        frames,
         tiles_total as f64 / frames as f64
     );
     println!(
         "frame: first={:.2}ms p50={:.2}ms p95={:.2}ms max={:.2}ms (budget {:.1}ms)",
-        first_ms, pct(&frame_ms, 0.5), pct(&frame_ms, 0.95), frame_ms.last().unwrap(), budget_ms
+        first_ms,
+        pct(&frame_ms, 0.5),
+        pct(&frame_ms, 0.95),
+        frame_ms.last().unwrap(),
+        budget_ms
     );
     println!(
         "ui-thread submit: p95={:.3}ms max={:.3}ms (budget 4ms)",
-        pct(&submit_ms, 0.95), submit_ms.last().unwrap()
+        pct(&submit_ms, 0.95),
+        submit_ms.last().unwrap()
     );
     let p95 = pct(&frame_ms, 0.95);
     if p95 > budget_ms {

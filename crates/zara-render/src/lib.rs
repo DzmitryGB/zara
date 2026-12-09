@@ -12,8 +12,8 @@ use vello_cpu::kurbo::{BezPath, Shape};
 
 mod cpu;
 mod pool;
-pub use pool::{TilePool, TileResult};
 pub use cpu::VelloCpuRenderer;
+pub use pool::{TilePool, TileResult};
 pub use vello_cpu::kurbo;
 
 pub const TILE_SIZE: u32 = 256;
@@ -49,7 +49,12 @@ impl PathObj {
         let b = path.bounding_box();
         Self {
             id,
-            bounds: Rect { x0: b.x0 as f32, y0: b.y0 as f32, x1: b.x1 as f32, y1: b.y1 as f32 },
+            bounds: Rect {
+                x0: b.x0 as f32,
+                y0: b.y0 as f32,
+                x1: b.x1 as f32,
+                y1: b.y1 as f32,
+            },
             color,
             path: Some(Arc::new(path)),
         }
@@ -57,7 +62,12 @@ impl PathObj {
 
     /// Build a plain rectangle object.
     pub fn rect(id: u64, bounds: Rect, color: [u8; 4]) -> Self {
-        Self { id, bounds, color, path: None }
+        Self {
+            id,
+            bounds,
+            color,
+            path: None,
+        }
     }
 }
 
@@ -88,7 +98,12 @@ pub struct TileRequest {
 
 impl TileRequest {
     pub fn new(key: TileKey, scale: f32) -> Self {
-        Self { key, scale, offset: (0.0, 0.0), transparent: false }
+        Self {
+            key,
+            scale,
+            offset: (0.0, 0.0),
+            transparent: false,
+        }
     }
 
     pub fn with_offset(mut self, dx: f32, dy: f32) -> Self {
@@ -129,7 +144,9 @@ pub struct TileBuf {
 
 impl TileBuf {
     pub fn new() -> Self {
-        Self { rgba: vec![255; TILE_BYTES] }
+        Self {
+            rgba: vec![255; TILE_BYTES],
+        }
     }
 }
 
@@ -157,7 +174,10 @@ impl Generation {
     }
 
     pub fn token(&self) -> Token {
-        Token { gen: self.clone(), at: self.current() }
+        Token {
+            gen: self.clone(),
+            at: self.current(),
+        }
     }
 }
 
@@ -241,7 +261,11 @@ pub struct TileCache {
 
 impl TileCache {
     pub fn new(cap_bytes: usize) -> Self {
-        Self { cap_bytes, map: HashMap::new(), order: VecDeque::new() }
+        Self {
+            cap_bytes,
+            map: HashMap::new(),
+            order: VecDeque::new(),
+        }
     }
 
     pub fn get(&self, key: &TileKey) -> Option<Arc<TileBuf>> {
@@ -276,7 +300,14 @@ mod tests {
     use super::*;
 
     fn req() -> TileRequest {
-        TileRequest::new(TileKey { zoom_level: 0, x: 0, y: 0 }, 1.0)
+        TileRequest::new(
+            TileKey {
+                zoom_level: 0,
+                x: 0,
+                y: 0,
+            },
+            1.0,
+        )
     }
 
     #[test]
@@ -294,7 +325,16 @@ mod tests {
         let t = g.token();
         g.bump();
         let scene = Scene {
-            objects: vec![PathObj::rect(1, Rect { x0: 0.0, y0: 0.0, x1: 10.0, y1: 10.0 }, [0, 0, 0, 255])],
+            objects: vec![PathObj::rect(
+                1,
+                Rect {
+                    x0: 0.0,
+                    y0: 0.0,
+                    x1: 10.0,
+                    y1: 10.0,
+                },
+                [0, 0, 0, 255],
+            )],
         };
         let r = ReferenceRenderer.render_tile(&scene, &req(), &t, &mut TileBuf::new());
         assert_eq!(r, Err(Cancelled));
@@ -304,10 +344,21 @@ mod tests {
     fn fills_bounds() {
         let g = Generation::new();
         let scene = Scene {
-            objects: vec![PathObj::rect(1, Rect { x0: 0.0, y0: 0.0, x1: 2.0, y1: 2.0 }, [1, 2, 3, 255])],
+            objects: vec![PathObj::rect(
+                1,
+                Rect {
+                    x0: 0.0,
+                    y0: 0.0,
+                    x1: 2.0,
+                    y1: 2.0,
+                },
+                [1, 2, 3, 255],
+            )],
         };
         let mut buf = TileBuf::new();
-        ReferenceRenderer.render_tile(&scene, &req(), &g.token(), &mut buf).unwrap();
+        ReferenceRenderer
+            .render_tile(&scene, &req(), &g.token(), &mut buf)
+            .unwrap();
         assert_eq!(&buf.rgba[0..4], &[1, 2, 3, 255]);
         assert_eq!(&buf.rgba[8..12], &[255, 255, 255, 255]);
     }
@@ -316,20 +367,39 @@ mod tests {
     fn cache_evicts_oldest() {
         let mut c = TileCache::new(TILE_BYTES * 2);
         for x in 0..3 {
-            c.insert(TileKey { zoom_level: 0, x, y: 0 }, Arc::new(TileBuf::new()));
+            c.insert(
+                TileKey {
+                    zoom_level: 0,
+                    x,
+                    y: 0,
+                },
+                Arc::new(TileBuf::new()),
+            );
         }
         assert_eq!(c.len(), 2);
-        assert!(c.get(&TileKey { zoom_level: 0, x: 0, y: 0 }).is_none());
+        assert!(c
+            .get(&TileKey {
+                zoom_level: 0,
+                x: 0,
+                y: 0
+            })
+            .is_none());
     }
 
     #[test]
     fn vello_cpu_draws_circle_not_bbox() {
         use crate::kurbo::Circle;
         let g = Generation::new();
-        let obj = PathObj::from_path(1, Circle::new((50.0, 50.0), 40.0).to_path(0.1), [255, 0, 0, 255]);
+        let obj = PathObj::from_path(
+            1,
+            Circle::new((50.0, 50.0), 40.0).to_path(0.1),
+            [255, 0, 0, 255],
+        );
         let scene = Scene { objects: vec![obj] };
         let mut buf = TileBuf::new();
-        VelloCpuRenderer::new().render_tile(&scene, &req(), &g.token(), &mut buf).unwrap();
+        VelloCpuRenderer::new()
+            .render_tile(&scene, &req(), &g.token(), &mut buf)
+            .unwrap();
         let px = |x: usize, y: usize| &buf.rgba[(y * TILE_SIZE as usize + x) * 4..][..4];
         assert_eq!(px(50, 50), &[255, 0, 0, 255]); // centre filled
         assert_eq!(px(11, 11), &[255, 255, 255, 255]); // bbox corner stays white
@@ -342,7 +412,16 @@ mod tests {
         let t = g.token();
         g.bump();
         let scene = Scene {
-            objects: vec![PathObj::rect(1, Rect { x0: 0.0, y0: 0.0, x1: 10.0, y1: 10.0 }, [0, 0, 0, 255])],
+            objects: vec![PathObj::rect(
+                1,
+                Rect {
+                    x0: 0.0,
+                    y0: 0.0,
+                    x1: 10.0,
+                    y1: 10.0,
+                },
+                [0, 0, 0, 255],
+            )],
         };
         let r = VelloCpuRenderer::new().render_tile(&scene, &req(), &t, &mut TileBuf::new());
         assert_eq!(r, Err(Cancelled));
@@ -352,17 +431,37 @@ mod tests {
     fn pool_renders_all_tiles() {
         let g = Generation::new();
         let scene = Arc::new(Scene {
-            objects: vec![PathObj::rect(1, Rect { x0: 0.0, y0: 0.0, x1: 2.0, y1: 2.0 }, [1, 2, 3, 255])],
+            objects: vec![PathObj::rect(
+                1,
+                Rect {
+                    x0: 0.0,
+                    y0: 0.0,
+                    x1: 2.0,
+                    y1: 2.0,
+                },
+                [1, 2, 3, 255],
+            )],
         });
         let pool = TilePool::new(3, || Box::new(ReferenceRenderer));
         for x in 0..8 {
-            let r = TileRequest::new(TileKey { zoom_level: 0, x, y: 0 }, 1.0);
+            let r = TileRequest::new(
+                TileKey {
+                    zoom_level: 0,
+                    x,
+                    y: 0,
+                },
+                1.0,
+            );
             pool.submit(scene.clone(), r, g.token());
         }
         for _ in 0..8 {
             let r = pool.recv().unwrap();
             let buf = r.tile.unwrap();
-            let expect: &[u8] = if r.req.key.x == 0 { &[1, 2, 3, 255] } else { &[255; 4] };
+            let expect: &[u8] = if r.req.key.x == 0 {
+                &[1, 2, 3, 255]
+            } else {
+                &[255; 4]
+            };
             assert_eq!(&buf.rgba[0..4], expect);
         }
     }
@@ -383,18 +482,45 @@ mod tests {
     fn offset_layer_matches_across_backends() {
         let g = Generation::new();
         let scene = Scene {
-            objects: vec![PathObj::rect(1, Rect { x0: 0.0, y0: 0.0, x1: 10.0, y1: 10.0 }, [9, 8, 7, 255])],
+            objects: vec![PathObj::rect(
+                1,
+                Rect {
+                    x0: 0.0,
+                    y0: 0.0,
+                    x1: 10.0,
+                    y1: 10.0,
+                },
+                [9, 8, 7, 255],
+            )],
         };
         let r = req().with_offset(20.0, 30.0).as_layer();
-        let mut backends: Vec<Box<dyn Renderer>> =
-            vec![Box::new(ReferenceRenderer), Box::new(VelloCpuRenderer::new())];
+        let mut backends: Vec<Box<dyn Renderer>> = vec![
+            Box::new(ReferenceRenderer),
+            Box::new(VelloCpuRenderer::new()),
+        ];
         for b in backends.iter_mut() {
             let mut buf = TileBuf::new();
             b.render_tile(&scene, &r, &g.token(), &mut buf).unwrap();
-            let px = |x: usize, y: usize| buf.rgba[(y * TILE_SIZE as usize + x) * 4..][..4].to_vec();
-            assert_eq!(px(25, 35), [9, 8, 7, 255], "{}: inside moved rect", b.name());
-            assert_eq!(px(5, 5), [0, 0, 0, 0], "{}: old position is transparent", b.name());
-            assert_eq!(px(100, 100), [0, 0, 0, 0], "{}: background transparent", b.name());
+            let px =
+                |x: usize, y: usize| buf.rgba[(y * TILE_SIZE as usize + x) * 4..][..4].to_vec();
+            assert_eq!(
+                px(25, 35),
+                [9, 8, 7, 255],
+                "{}: inside moved rect",
+                b.name()
+            );
+            assert_eq!(
+                px(5, 5),
+                [0, 0, 0, 0],
+                "{}: old position is transparent",
+                b.name()
+            );
+            assert_eq!(
+                px(100, 100),
+                [0, 0, 0, 0],
+                "{}: background transparent",
+                b.name()
+            );
         }
     }
 }

@@ -1,7 +1,7 @@
 //! Worker pool: renders tiles on background threads so the caller (the UI
 //! thread) only ever submits jobs and polls results.
 
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -52,16 +52,29 @@ impl TilePool {
                             Err(Cancelled)
                         } else {
                             let mut buf = TileBuf::new();
-                            renderer.render_tile(&job.scene, &job.req, &job.token, &mut buf).map(|_| buf)
+                            renderer
+                                .render_tile(&job.scene, &job.req, &job.token, &mut buf)
+                                .map(|_| buf)
                         };
-                        if res_tx.send(TileResult { req: job.req, token: job.token, tile }).is_err() {
+                        if res_tx
+                            .send(TileResult {
+                                req: job.req,
+                                token: job.token,
+                                tile,
+                            })
+                            .is_err()
+                        {
                             break;
                         }
                     }
                 })
             })
             .collect();
-        Self { jobs: Some(job_tx), results: res_rx, workers }
+        Self {
+            jobs: Some(job_tx),
+            results: res_rx,
+            workers,
+        }
     }
 
     /// Queue a tile; returns immediately.
@@ -71,10 +84,7 @@ impl TilePool {
 
     /// Next finished tile, if any; never blocks.
     pub fn try_recv(&self) -> Option<TileResult> {
-        match self.results.try_recv() {
-            Ok(r) => Some(r),
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => None,
-        }
+        self.results.try_recv().ok()
     }
 
     /// Block for the next finished tile (for benchmarks and tests).
