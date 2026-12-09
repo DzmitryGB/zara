@@ -22,4 +22,7 @@ for mode in cold pan zoom drag; do
   done
   [ "$ok" -eq 1 ] || fail=1
 done
+echo "== document core =="
+./target/release/docbench || fail=1
+./target/release/docbench --flat || fail=1
 exit $fail

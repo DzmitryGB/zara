@@ -1,0 +1,283 @@
+use std::collections::HashMap;
+
+use kurbo::{ParamCurveNearest, Point, Rect, Shape};
+use rstar::primitives::{GeomWithData, Rectangle};
+use rstar::{RTree, AABB};
+
+use crate::model::{mean_scale, transform_rect};
+use crate::{Kind, Node, ObjId};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum DocError {
+    NoSuchNode(ObjId),
+    DuplicateId(ObjId),
+    NotAContainer(ObjId),
+    /// A layer must be top-level, anything else must have a parent.
+    BadParent(ObjId),
+    /// Moving a node into its own subtree.
+    Cycle(ObjId),
+    BadIndex,
+    WrongKind(ObjId),
+}
+
+impl std::fmt::Display for DocError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for DocError {}
+
+type Entry = GeomWithData<Rectangle<[f64; 2]>, ObjId>;
+
+fn entry(id: ObjId, r: Rect) -> Entry {
+    GeomWithData::new(Rectangle::from_corners([r.x0, r.y0], [r.x1, r.y1]), id)
+}
+
+#[derive(Default)]
+pub struct Document {
+    pub(crate) nodes: HashMap<ObjId, Node>,
+    /// Top-level layers, bottom to top.
+    pub(crate) roots: Vec<ObjId>,
+    pub(crate) next_id: u64,
+    /// World-space bounds (including stroke) of every shape, mirrored in `index`.
+    pub(crate) bounds: HashMap<ObjId, Rect>,
+    pub(crate) index: RTree<Entry>,
+}
+
+impl Document {
+    pub fn new() -> Self {
+        Self {
+            next_id: 1,
+            ..Self::default()
+        }
+    }
+
+    pub fn alloc_id(&mut self) -> ObjId {
+        let id = ObjId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    pub fn node(&self, id: ObjId) -> Option<&Node> {
+        self.nodes.get(&id)
+    }
+
+    pub fn roots(&self) -> &[ObjId] {
+        &self.roots
+    }
+
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// World-space bounds of a shape, if it is one.
+    pub fn bounds_of(&self, id: ObjId) -> Option<Rect> {
+        self.bounds.get(&id).copied()
+    }
+
+    /// Transform from a node's local space to the world.
+    pub fn world_transform(&self, id: ObjId) -> Option<kurbo::Affine> {
+        let mut t = kurbo::Affine::IDENTITY;
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            let n = self.nodes.get(&c)?;
+            t = n.transform * t;
+            cur = n.parent;
+        }
+        Some(t)
+    }
+
+    /// False if the node or any ancestor is hidden.
+    pub fn is_visible(&self, id: ObjId) -> bool {
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            match self.nodes.get(&c) {
+                Some(n) if n.visible => cur = n.parent,
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    pub(crate) fn compute_bounds(&self, id: ObjId) -> Option<Rect> {
+        let n = self.nodes.get(&id)?;
+        let local = n.kind.local_bounds()?;
+        let world = self.world_transform(id)?;
+        let mut r = transform_rect(world, local);
+        if let Some(s) = &n.style.stroke {
+            r = r.inflate(
+                s.width * 0.5 * mean_scale(world),
+                s.width * 0.5 * mean_scale(world),
+            );
+        }
+        Some(r)
+    }
+
+    /// Recompute and re-index bounds for `id` and its descendants. Returns the
+    /// union of old and new bounds (the dirty rectangle), if any shape was touched.
+    pub(crate) fn refresh_bounds(&mut self, id: ObjId) -> Option<Rect> {
+        let mut dirty: Option<Rect> = None;
+        let mut stack = vec![id];
+        while let Some(cur) = stack.pop() {
+            let Some(n) = self.nodes.get(&cur) else {
+                continue;
+            };
+            stack.extend(n.kind.children().iter().copied());
+            let old = self.bounds.remove(&cur);
+            if let Some(o) = old {
+                self.index.remove(&entry(cur, o));
+                dirty = Some(dirty.map_or(o, |d| d.union(o)));
+            }
+            if let Some(new) = self.compute_bounds(cur) {
+                self.bounds.insert(cur, new);
+                self.index.insert(entry(cur, new));
+                dirty = Some(dirty.map_or(new, |d| d.union(new)));
+            }
+        }
+        dirty
+    }
+
+    /// Drop `id`'s index entry and bounds (the node itself stays).
+    pub(crate) fn unindex(&mut self, id: ObjId) -> Option<Rect> {
+        let old = self.bounds.remove(&id)?;
+        self.index.remove(&entry(id, old));
+        Some(old)
+    }
+
+    /// Rebuild the spatial index from scratch (bulk load); used after loading.
+    pub(crate) fn rebuild_index(&mut self) {
+        self.bounds.clear();
+        let ids: Vec<ObjId> = self.nodes.keys().copied().collect();
+        let mut entries = Vec::new();
+        for id in ids {
+            if let Some(b) = self.compute_bounds(id) {
+                self.bounds.insert(id, b);
+                entries.push(entry(id, b));
+            }
+        }
+        self.index = RTree::bulk_load(entries);
+    }
+
+    /// Shapes whose bounds intersect `r`, in no particular order.
+    pub fn query_rect(&self, r: Rect) -> Vec<ObjId> {
+        let env = AABB::from_corners([r.x0, r.y0], [r.x1, r.y1]);
+        self.index
+            .locate_in_envelope_intersecting(env)
+            .map(|e| e.data)
+            .collect()
+    }
+
+    /// Paint order key: path of child indices from the root. Larger = on top.
+    fn order_key(&self, id: ObjId) -> Vec<usize> {
+        let mut key = Vec::new();
+        let mut cur = id;
+        while let Some(n) = self.nodes.get(&cur) {
+            let siblings: &[ObjId] = match n.parent.and_then(|p| self.nodes.get(&p)) {
+                Some(p) => p.kind.children(),
+                None => &self.roots,
+            };
+            key.push(siblings.iter().position(|s| *s == cur).unwrap_or(0));
+            match n.parent {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+        key.reverse();
+        key
+    }
+
+    fn hits_shape(&self, id: ObjId, p: Point, tol: f64) -> bool {
+        let Some(n) = self.nodes.get(&id) else {
+            return false;
+        };
+        let Some(world) = self.world_transform(id) else {
+            return false;
+        };
+        let local = world.inverse() * p;
+        let Some(path) = n.kind.local_path() else {
+            return false;
+        };
+        if n.style.fill.is_some() && path.winding(local) != 0 {
+            return true;
+        }
+        let scale = mean_scale(world).max(1e-12);
+        let reach = n.style.stroke.as_ref().map_or(0.0, |s| s.width * 0.5) + tol / scale;
+        if n.style.stroke.is_some() {
+            return path
+                .segments()
+                .any(|seg| seg.nearest(local, 1e-3).distance_sq <= reach * reach);
+        }
+        false
+    }
+
+    /// Topmost visible shape under `p` (world space). `tol` is a stroke
+    /// pick tolerance in world units.
+    pub fn hit_test(&self, p: Point, tol: f64) -> Option<ObjId> {
+        let env = AABB::from_corners([p.x - tol, p.y - tol], [p.x + tol, p.y + tol]);
+        let mut best: Option<(Vec<usize>, ObjId)> = None;
+        for e in self.index.locate_in_envelope_intersecting(env) {
+            let id = e.data;
+            if !self.is_visible(id) || !self.hits_shape(id, p, tol) {
+                continue;
+            }
+            let key = self.order_key(id);
+            if best.as_ref().is_none_or(|(k, _)| key > *k) {
+                best = Some((key, id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    /// The outermost non-layer ancestor of `id` (what a click selects).
+    pub fn selectable_ancestor(&self, id: ObjId) -> ObjId {
+        let mut cur = id;
+        while let Some(p) = self.nodes.get(&cur).and_then(|n| n.parent) {
+            if matches!(
+                self.nodes.get(&p).map(|n| &n.kind),
+                Some(Kind::Layer { .. })
+            ) {
+                break;
+            }
+            cur = p;
+        }
+        cur
+    }
+
+    /// Consistency check used by tests: cached bounds and the index match a
+    /// from-scratch computation, and the tree is well formed.
+    pub fn check_invariants(&self) -> Result<(), String> {
+        let mut shapes = 0;
+        for (id, n) in &self.nodes {
+            match (self.compute_bounds(*id), self.bounds.get(id)) {
+                (Some(a), Some(b)) if a == *b => shapes += 1,
+                (None, None) => {}
+                (a, b) => return Err(format!("bounds mismatch for {id:?}: {a:?} vs {b:?}")),
+            }
+            for c in n.kind.children() {
+                match self.nodes.get(c) {
+                    Some(cn) if cn.parent == Some(*id) => {}
+                    _ => return Err(format!("child {c:?} of {id:?} missing or misparented")),
+                }
+            }
+            match n.parent {
+                None if !self.roots.contains(id) => return Err(format!("{id:?} orphaned")),
+                Some(p) if !self.nodes.contains_key(&p) => {
+                    return Err(format!("{id:?} has missing parent"))
+                }
+                _ => {}
+            }
+        }
+        if self.index.size() != shapes {
+            return Err(format!(
+                "index has {} entries, expected {shapes}",
+                self.index.size()
+            ));
+        }
+        Ok(())
+    }
+}

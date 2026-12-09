@@ -1,0 +1,16 @@
+//! Document core (M1): scene graph with stable object IDs, styles,
+//! command-based undo/redo, R-tree hit testing and the native file format.
+
+mod command;
+mod doc;
+mod file;
+mod model;
+mod scene;
+
+pub use command::{Command, Editor, SubTree};
+pub use doc::{DocError, Document};
+pub use file::{FileError, FORMAT_VERSION};
+pub use model::{Cap, Dash, GradientStop, Join, Kind, Node, ObjId, Paint, Stroke, Style};
+pub use scene::build_scene;
+
+pub use kurbo;
