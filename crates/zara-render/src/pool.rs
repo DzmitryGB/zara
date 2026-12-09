@@ -33,13 +33,23 @@ impl TilePool {
     where
         F: Fn() -> Box<dyn Renderer> + Send + Sync + 'static,
     {
+        Self::with_notifier(threads, make, Arc::new(|| {}))
+    }
+
+    /// Like [`TilePool::new`], and `notify` runs on a worker thread after each
+    /// result is queued (use it to wake an event loop; it must be cheap).
+    pub fn with_notifier<F>(threads: usize, make: F, notify: Arc<dyn Fn() + Send + Sync>) -> Self
+    where
+        F: Fn() -> Box<dyn Renderer> + Send + Sync + 'static,
+    {
         let (job_tx, job_rx) = channel::<Job>();
         let (res_tx, res_rx) = channel::<TileResult>();
         let job_rx = Arc::new(Mutex::new(job_rx));
         let make = Arc::new(make);
         let workers = (0..threads.max(1))
             .map(|_| {
-                let (job_rx, res_tx, make) = (job_rx.clone(), res_tx.clone(), make.clone());
+                let (job_rx, res_tx, make, notify) =
+                    (job_rx.clone(), res_tx.clone(), make.clone(), notify.clone());
                 std::thread::spawn(move || {
                     let mut renderer = make();
                     loop {
@@ -66,6 +76,7 @@ impl TilePool {
                         {
                             break;
                         }
+                        notify();
                     }
                 })
             })

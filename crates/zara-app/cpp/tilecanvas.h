@@ -1,0 +1,86 @@
+#pragma once
+
+#include <QHash>
+#include <QImage>
+#include <QObject>
+#include <QQuickItem>
+#include <QSGSimpleTextureNode>
+#include <cstdint>
+
+// Identifies a tile: zoom key (zoom index and DPR packed by the backend) plus tile coordinates.
+struct TileId {
+    int zoom;
+    int x;
+    int y;
+    bool operator==(const TileId &o) const { return zoom == o.zoom && x == o.x && y == o.y; }
+};
+
+inline size_t qHash(const TileId &k, size_t seed = 0) noexcept {
+    return qHashMulti(seed, k.zoom, k.x, k.y);
+}
+
+// Shows CPU-rendered tiles as scene-graph textures. Pan is in device pixels at the
+// current zoom; the item converts to logical pixels with the window's DPR.
+class TileCanvas : public QQuickItem {
+    Q_OBJECT
+    Q_PROPERTY(double panX READ panX NOTIFY viewChanged)
+    Q_PROPERTY(double panY READ panY NOTIFY viewChanged)
+    Q_PROPERTY(int zoomIndex READ zoomIndex NOTIFY viewChanged)
+    Q_PROPERTY(double dpr READ dpr NOTIFY viewChanged)
+    Q_PROPERTY(int tileCount READ tileCount NOTIFY tilesChanged)
+
+public:
+    explicit TileCanvas(QQuickItem *parent = nullptr);
+
+    double panX() const { return m_panX; }
+    double panY() const { return m_panY; }
+    int zoomIndex() const { return m_zoomIndex; }
+    double dpr() const;
+    int tileCount() const { return m_tiles.size(); }
+
+    // Zoom key for the current view; must match what the backend renders tiles under.
+    int zoomKey() const;
+
+    Q_INVOKABLE void panBy(double dxLogical, double dyLogical);
+    // Zoom by `step` levels (4 per octave) keeping the point (logical px) fixed.
+    Q_INVOKABLE void zoomAt(int step, double xLogical, double yLogical);
+    Q_INVOKABLE void setView(double panX, double panY, int zoomIndex);
+
+    // Takes shared ownership of the pixels: `owner` is released via zara_release_tile
+    // when the last QImage using them is destroyed (no copy).
+    void setTile(int zoom, int x, int y, const uint8_t *rgba, uint8_t *owner);
+    void clearTiles();
+
+signals:
+    void viewChanged();
+    void tilesChanged();
+
+protected:
+    QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override;
+    void geometryChange(const QRectF &n, const QRectF &o) override;
+    void itemChange(ItemChange change, const ItemChangeData &data) override;
+
+private:
+    void prune();
+    void notifyTilesChanged();  // coalesced: at most one signal per event-loop turn
+
+    double m_panX = 0;
+    double m_panY = 0;
+    int m_zoomIndex = 0;
+    QHash<TileId, QImage> m_tiles;
+    QHash<TileId, QSGSimpleTextureNode *> m_nodes;
+    QSGNode *m_root = nullptr;
+    bool m_notifyPending = false;
+};
+
+extern "C" void zara_release_tile(void *owner);
+
+// Called once from main() before the QML engine loads.
+void zara_register_types();
+// Rust -> canvas hand-off of one finished tile (256x256 RGBA, premultiplied), zero-copy.
+// `owner` is an Arc<TileBuf> reference that Rust releases through zara_release_tile.
+void zara_canvas_set_tile(QObject *canvas, int zoom, int x, int y, const uint8_t *rgba, uint8_t *owner);
+// Zoom key of the canvas's current view.
+int zara_canvas_zoom_key(QObject *canvas);
+// Forget every tile (the scene changed).
+void zara_canvas_clear(QObject *canvas);

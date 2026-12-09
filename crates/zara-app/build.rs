@@ -1,0 +1,16 @@
+use cxx_qt_build::{CxxQtBuilder, QmlModule};
+
+fn main() {
+    // SAFETY: only adds an include path for our own headers.
+    unsafe {
+        CxxQtBuilder::new_qml_module(QmlModule::new("com.zara.app").qml_files(["qml/main.qml"]))
+            .qt_module("Quick")
+            .qt_module("Qml")
+            .file("src/backend.rs")
+            .cpp_files(["cpp/tilecanvas.h", "cpp/tilecanvas.cpp"])
+            .cc_builder(|cc| {
+                cc.include("cpp");
+            })
+            .build();
+    }
+}
