@@ -21,78 +21,16 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use zara_render::kurbo::{Ellipse, Shape};
+use zara_render::synth::{random_scene, region_scene};
 use zara_render::{
-    Generation, PathObj, Rect, ReferenceRenderer, Renderer, Scene, TileCache, TileKey, TilePool,
-    TileRequest, VelloCpuRenderer, TILE_SIZE,
+    Generation, Rect, ReferenceRenderer, Renderer, TileCache, TileKey, TilePool, TileRequest,
+    VelloCpuRenderer, TILE_SIZE,
 };
 
 const VIEW_W: f32 = 1920.0;
 const VIEW_H: f32 = 1080.0;
 const WORLD_W: f32 = 6000.0;
 const WORLD_H: f32 = 4000.0;
-
-struct XorShift(u64);
-
-impl XorShift {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn unit(&mut self) -> f32 {
-        (self.next() >> 40) as f32 / (1u64 << 24) as f32
-    }
-}
-
-fn random_scene(n: usize, ellipses: bool) -> Scene {
-    region_scene(
-        n,
-        ellipses,
-        0x9E37_79B9_7F4A_7C15,
-        WORLD_W,
-        WORLD_H,
-        0.0,
-        0.0,
-    )
-}
-
-/// `n` random shapes inside the `w`x`h` region at (`ox`, `oy`).
-fn region_scene(n: usize, ellipses: bool, seed: u64, w_: f32, h_: f32, ox: f32, oy: f32) -> Scene {
-    let mut rng = XorShift(seed);
-    let objects = (0..n)
-        .map(|i| {
-            let x = ox + rng.unit() * (w_ - 60.0);
-            let y = oy + rng.unit() * (h_ - 60.0);
-            let w = 5.0 + rng.unit() * 55.0;
-            let h = 5.0 + rng.unit() * 55.0;
-            let c = rng.next();
-            let color = [c as u8, (c >> 8) as u8, (c >> 16) as u8, 255];
-            if ellipses {
-                let e = Ellipse::new(
-                    ((x + w / 2.0) as f64, (y + h / 2.0) as f64),
-                    ((w / 2.0) as f64, (h / 2.0) as f64),
-                    0.0,
-                );
-                PathObj::from_path(i as u64, e.to_path(0.1), color)
-            } else {
-                PathObj::rect(
-                    i as u64,
-                    Rect {
-                        x0: x,
-                        y0: y,
-                        x1: x + w,
-                        y1: y + h,
-                    },
-                    color,
-                )
-            }
-        })
-        .collect();
-    Scene { objects }
-}
 
 fn arg<T: std::str::FromStr>(name: &str, default: T) -> T {
     let args: Vec<String> = std::env::args().collect();
@@ -167,7 +105,7 @@ fn main() {
     };
 
     let ellipses = str_arg("--shape", "ellipse") == "ellipse";
-    let scene = Arc::new(random_scene(paths, ellipses));
+    let scene = Arc::new(random_scene(paths, ellipses, WORLD_W, WORLD_H));
     // Drag selection: N shapes inside the initial viewport (world origin).
     let selection = Arc::new(region_scene(
         drag_count,

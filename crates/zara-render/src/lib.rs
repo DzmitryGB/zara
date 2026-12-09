@@ -12,6 +12,7 @@ use vello_cpu::kurbo::{BezPath, Shape};
 
 mod cpu;
 mod pool;
+pub mod synth;
 pub use cpu::VelloCpuRenderer;
 pub use pool::{TilePool, TileResult};
 pub use vello_cpu::kurbo;
