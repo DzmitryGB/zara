@@ -527,8 +527,81 @@ fn build_scene_follows_paint_order_and_skips_hidden() {
     })
     .unwrap();
     let scene = build_scene(&ed.doc);
-    let colors: Vec<u8> = scene.objects.iter().map(|o| o.color[0]).collect();
+    let colors: Vec<u8> = scene
+        .objects
+        .iter()
+        .map(|o| o.primary_color().unwrap()[0])
+        .collect();
     assert_eq!(colors, vec![1, 2]);
     assert_eq!(scene.objects[0].id, a.0);
     assert_eq!(scene.objects[1].bounds.x0, 5.0);
+}
+
+#[test]
+fn document_styles_render_to_pixels() {
+    use zara_render::{Generation, Renderer, TileBuf, TileKey, TileRequest, VelloCpuRenderer};
+    let mut ed = Editor::new();
+    let l = layer(&ed);
+    let id = ed.doc.alloc_id();
+    // 100x100 square, rotated 0 but moved to (60, 60), red->blue left to right, thick black stroke.
+    let node = Node::new(
+        id,
+        Kind::Rect {
+            w: 100.0,
+            h: 100.0,
+            radius: 0.0,
+        },
+    )
+    .with_transform(Affine::translate((60.0, 60.0)))
+    .with_style(Style {
+        fill: Some(Paint::Linear {
+            p0: Point::new(0.0, 0.0),
+            p1: Point::new(100.0, 0.0),
+            stops: vec![
+                GradientStop {
+                    offset: 0.0,
+                    color: [255, 0, 0, 255],
+                },
+                GradientStop {
+                    offset: 1.0,
+                    color: [0, 0, 255, 255],
+                },
+            ],
+        }),
+        stroke: Some(Stroke::solid([0, 0, 0, 255], 12.0)),
+    });
+    add(&mut ed, l, SubTree::single(node));
+
+    // The bounds the renderer culls with include the stroke.
+    assert_eq!(
+        ed.doc.bounds_of(id),
+        Some(Rect::new(54.0, 54.0, 166.0, 166.0))
+    );
+
+    let scene = build_scene(&ed.doc);
+    assert_eq!(scene.objects.len(), 1);
+    let mut buf = TileBuf::new();
+    let g = Generation::new();
+    let req = TileRequest::new(
+        TileKey {
+            zoom_level: 0,
+            x: 0,
+            y: 0,
+        },
+        1.0,
+    );
+    VelloCpuRenderer::new()
+        .render_tile(&scene, &req, &g.token(), &mut buf)
+        .unwrap();
+    let px =
+        |x: usize, y: usize| -> [u8; 4] { buf.rgba[(y * 256 + x) * 4..][..4].try_into().unwrap() };
+    assert_eq!(px(60, 110), [0, 0, 0, 255], "stroke on the left edge");
+    let left = px(70, 110);
+    let right = px(150, 110);
+    assert!(left[0] > 200 && left[2] < 60, "left is red-ish {left:?}");
+    assert!(
+        right[2] > 200 && right[0] < 60,
+        "right is blue-ish {right:?}"
+    );
+    assert_eq!(px(30, 110), [255, 255, 255, 255], "outside");
 }

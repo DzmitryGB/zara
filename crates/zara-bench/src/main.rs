@@ -3,6 +3,7 @@
 //! Usage: zara-bench [--paths N] [--frames N] [--budget-ms F] [--threads N]
 //!                   [--backend vello_cpu|reference] [--shape ellipse|rect]
 //!                   [--mode cold|pan|zoom|drag] [--drag-count N]
+//!                   [--style plain|gradient|outline|rich]
 //!
 //! `cold` renders the whole viewport from an empty cache every frame (worst
 //! case, like a zoom change). `pan` keeps the cache and only renders newly
@@ -21,7 +22,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use zara_render::synth::{random_scene, region_scene};
+use zara_render::synth::{enrich, random_scene, region_scene};
 use zara_render::{
     Generation, Rect, ReferenceRenderer, Renderer, TileCache, TileKey, TilePool, TileRequest,
     VelloCpuRenderer, TILE_SIZE,
@@ -105,9 +106,27 @@ fn main() {
     };
 
     let ellipses = str_arg("--shape", "ellipse") == "ellipse";
-    let scene = Arc::new(random_scene(paths, ellipses, WORLD_W, WORLD_H));
+    let style_name = str_arg("--style", "plain");
+    let (gradient, outline) = match style_name.as_str() {
+        "plain" => (false, false),
+        "gradient" => (true, false),
+        "outline" => (false, true),
+        "rich" => (true, true),
+        other => {
+            eprintln!("unknown style {other:?} (use plain, gradient, outline or rich)");
+            std::process::exit(2);
+        }
+    };
+    let style = |s| {
+        if gradient || outline {
+            enrich(s, gradient, outline)
+        } else {
+            s
+        }
+    };
+    let scene = Arc::new(style(random_scene(paths, ellipses, WORLD_W, WORLD_H)));
     // Drag selection: N shapes inside the initial viewport (world origin).
-    let selection = Arc::new(region_scene(
+    let selection = Arc::new(style(region_scene(
         drag_count,
         ellipses,
         0xD1CE_F00D_1234_5678,
@@ -115,7 +134,7 @@ fn main() {
         VIEW_H,
         0.0,
         0.0,
-    ));
+    )));
     let sel_bounds = {
         let mut b = Rect {
             x0: f32::MAX,

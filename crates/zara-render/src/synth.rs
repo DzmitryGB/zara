@@ -72,3 +72,42 @@ pub fn region_scene(
         .collect();
     Scene { objects }
 }
+
+/// Give every object a two-stop linear gradient fill (`gradient`) and/or a
+/// 1.5-unit outline (`outline`), to measure the cost of styling instead of flat colour.
+pub fn enrich(mut scene: Scene, gradient: bool, outline: bool) -> Scene {
+    use crate::{Paint, Stop, StrokeSpec};
+    for o in &mut scene.objects {
+        let Some(Paint::Solid(c)) = o.fill.clone() else {
+            continue;
+        };
+        let b = o.bounds;
+        let dark = [c[0] / 3, c[1] / 3, c[2] / 3, 255];
+        if gradient {
+            o.fill = Some(Paint::Linear {
+                p0: crate::kurbo::Point::new(b.x0 as f64, b.y0 as f64),
+                p1: crate::kurbo::Point::new(b.x1 as f64, b.y1 as f64),
+                stops: vec![
+                    Stop {
+                        offset: 0.0,
+                        color: c,
+                    },
+                    Stop {
+                        offset: 1.0,
+                        color: dark,
+                    },
+                ],
+            });
+        }
+        if outline {
+            o.stroke = Some(StrokeSpec::solid(dark, 1.5));
+            o.bounds = Rect {
+                x0: b.x0 - 0.75,
+                y0: b.y0 - 0.75,
+                x1: b.x1 + 0.75,
+                y1: b.y1 + 0.75,
+            };
+        }
+    }
+    scene
+}

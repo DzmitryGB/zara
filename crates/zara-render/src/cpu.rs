@@ -2,10 +2,15 @@
 //! `RenderContext` and rasterises it into the tile buffer.
 
 use vello_cpu::color::{AlphaColor, Srgb};
-use vello_cpu::kurbo::{Affine, Rect as KRect};
+use vello_cpu::kurbo::{Affine, Rect as KRect, Stroke};
+use vello_cpu::peniko::{
+    ColorStop, ColorStops, Extend, Gradient, LinearGradientPosition, RadialGradientPosition,
+};
 use vello_cpu::{Pixmap, RenderContext, Resources};
 
-use crate::{Cancelled, Renderer, Scene, TileBuf, TileRequest, Token, TILE_SIZE};
+use crate::{
+    Cancelled, Paint, PathObj, Renderer, Scene, Stop, TileBuf, TileRequest, Token, TILE_SIZE,
+};
 
 pub struct VelloCpuRenderer {
     ctx: RenderContext,
@@ -20,6 +25,100 @@ impl VelloCpuRenderer {
             ctx: RenderContext::new(t, t),
             resources: Resources::new(),
             pixmap: Pixmap::new(t, t),
+        }
+    }
+}
+
+fn color(c: [u8; 4]) -> AlphaColor<Srgb> {
+    AlphaColor::<Srgb>::from_rgba8(c[0], c[1], c[2], c[3])
+}
+
+fn stops(stops: &[Stop]) -> ColorStops {
+    let v: Vec<ColorStop> = stops
+        .iter()
+        .map(|s| ColorStop::from((s.offset, color(s.color))))
+        .collect();
+    ColorStops::from(v.as_slice())
+}
+
+impl VelloCpuRenderer {
+    /// Set the context paint; false if the paint draws nothing (e.g. no stops).
+    fn set_paint(&mut self, paint: &Paint) -> bool {
+        match paint {
+            Paint::Solid(c) => self.ctx.set_paint(color(*c)),
+            Paint::Linear { stops: s, .. } | Paint::Radial { stops: s, .. } if s.is_empty() => {
+                return false;
+            }
+            Paint::Linear { stops: s, .. } | Paint::Radial { stops: s, .. } if s.len() == 1 => {
+                self.ctx.set_paint(color(s[0].color));
+            }
+            Paint::Linear { p0, p1, stops: s } => self.ctx.set_paint(Gradient {
+                kind: LinearGradientPosition {
+                    start: *p0,
+                    end: *p1,
+                }
+                .into(),
+                stops: stops(s),
+                extend: Extend::Pad,
+                ..Default::default()
+            }),
+            Paint::Radial {
+                center,
+                radius,
+                stops: s,
+            } => self.ctx.set_paint(Gradient {
+                kind: RadialGradientPosition {
+                    start_center: *center,
+                    start_radius: 0.0,
+                    end_center: *center,
+                    end_radius: *radius as f32,
+                }
+                .into(),
+                stops: stops(s),
+                extend: Extend::Pad,
+                ..Default::default()
+            }),
+        }
+        true
+    }
+
+    /// Draw one object. `base` maps world space to tile pixels.
+    fn draw(&mut self, obj: &PathObj, base: Affine) {
+        // Rectangles without a path are already in world space.
+        let (path, transform) = match &obj.path {
+            Some(p) => (Some(p), base * obj.transform),
+            None => (None, base),
+        };
+        self.ctx.set_transform(transform);
+        let rect = KRect::new(
+            obj.bounds.x0 as f64,
+            obj.bounds.y0 as f64,
+            obj.bounds.x1 as f64,
+            obj.bounds.y1 as f64,
+        );
+        if let Some(fill) = &obj.fill {
+            if self.set_paint(fill) {
+                match path {
+                    Some(p) => self.ctx.fill_path(p),
+                    None => self.ctx.fill_rect(&rect),
+                }
+            }
+        }
+        if let Some(st) = &obj.stroke {
+            if st.width > 0.0 && self.set_paint(&st.paint) {
+                let mut k = Stroke::new(st.width)
+                    .with_join(st.join)
+                    .with_caps(st.cap)
+                    .with_miter_limit(st.miter_limit);
+                if let Some((pattern, offset)) = &st.dash {
+                    k = k.with_dashes(*offset, pattern.iter().copied());
+                }
+                self.ctx.set_stroke(k);
+                match path {
+                    Some(p) => self.ctx.stroke_path(p),
+                    None => self.ctx.stroke_rect(&rect),
+                }
+            }
         }
     }
 }
@@ -49,13 +148,12 @@ impl Renderer for VelloCpuRenderer {
 
         self.ctx.reset();
         // World -> tile pixels: shift to the tile origin, then scale.
-        self.ctx.set_transform(
-            Affine::scale(s)
-                * Affine::translate((
-                    (req.offset.0 - tile.x0) as f64,
-                    (req.offset.1 - tile.y0) as f64,
-                )),
-        );
+        let base = Affine::scale(s)
+            * Affine::translate((
+                (req.offset.0 - tile.x0) as f64,
+                (req.offset.1 - tile.y0) as f64,
+            ));
+        self.ctx.set_transform(base);
 
         // Opaque white background (skipped for overlay layers, which start transparent).
         if !req.transparent {
@@ -76,18 +174,7 @@ impl Renderer for VelloCpuRenderer {
             if !obj.bounds.intersects(&query) {
                 continue;
             }
-            let [r, g, b, a] = obj.color;
-            self.ctx
-                .set_paint(AlphaColor::<Srgb>::from_rgba8(r, g, b, a));
-            match &obj.path {
-                Some(p) => self.ctx.fill_path(p),
-                None => self.ctx.fill_rect(&KRect::new(
-                    obj.bounds.x0 as f64,
-                    obj.bounds.y0 as f64,
-                    obj.bounds.x1 as f64,
-                    obj.bounds.y1 as f64,
-                )),
-            }
+            self.draw(obj, base);
         }
 
         // Rasterisation is the expensive step; skip it if already stale.

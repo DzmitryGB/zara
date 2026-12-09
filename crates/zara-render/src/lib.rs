@@ -8,12 +8,14 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use vello_cpu::kurbo::{BezPath, Shape};
+use vello_cpu::kurbo::{Affine, BezPath, Shape};
 
 mod cpu;
+mod paint;
 mod pool;
 pub mod synth;
 pub use cpu::VelloCpuRenderer;
+pub use paint::{Cap, Join, Paint, Stop, StrokeSpec};
 pub use pool::{TilePool, TileResult};
 pub use vello_cpu::kurbo;
 
@@ -37,38 +39,76 @@ impl Rect {
 #[derive(Clone, Debug)]
 pub struct PathObj {
     pub id: u64,
-    /// Bounding box in world units; used for culling.
+    /// World-space bounding box including any stroke; used for culling.
     pub bounds: Rect,
-    pub color: [u8; 4],
-    /// Real geometry. `None` means "just the bounding box" (rectangle).
+    /// Geometry in local space. `None` means "just the bounding box" (rectangle).
     pub path: Option<Arc<BezPath>>,
+    /// Local space -> world space.
+    pub transform: Affine,
+    pub fill: Option<Paint>,
+    pub stroke: Option<StrokeSpec>,
+}
+
+fn rect_from(b: kurbo::Rect) -> Rect {
+    Rect {
+        x0: b.x0 as f32,
+        y0: b.y0 as f32,
+        x1: b.x1 as f32,
+        y1: b.y1 as f32,
+    }
 }
 
 impl PathObj {
-    /// Build an object from a path, deriving the bounding box from it.
+    /// A solid-filled path already in world space; bounds come from the path.
     pub fn from_path(id: u64, path: BezPath, color: [u8; 4]) -> Self {
-        let b = path.bounding_box();
         Self {
             id,
-            bounds: Rect {
-                x0: b.x0 as f32,
-                y0: b.y0 as f32,
-                x1: b.x1 as f32,
-                y1: b.y1 as f32,
-            },
-            color,
+            bounds: rect_from(path.bounding_box()),
             path: Some(Arc::new(path)),
+            transform: Affine::IDENTITY,
+            fill: Some(Paint::Solid(color)),
+            stroke: None,
         }
     }
 
-    /// Build a plain rectangle object.
+    /// A solid-filled axis-aligned rectangle.
     pub fn rect(id: u64, bounds: Rect, color: [u8; 4]) -> Self {
         Self {
             id,
             bounds,
-            color,
             path: None,
+            transform: Affine::IDENTITY,
+            fill: Some(Paint::Solid(color)),
+            stroke: None,
         }
+    }
+
+    /// A fully styled object: local-space path, transform, fill and stroke.
+    /// `bounds` is the world-space box including the stroke.
+    pub fn styled(
+        id: u64,
+        bounds: kurbo::Rect,
+        path: Arc<BezPath>,
+        transform: Affine,
+        fill: Option<Paint>,
+        stroke: Option<StrokeSpec>,
+    ) -> Self {
+        Self {
+            id,
+            bounds: rect_from(bounds),
+            path: Some(path),
+            transform,
+            fill,
+            stroke,
+        }
+    }
+
+    /// One colour standing in for the object's look (used by the bbox reference renderer).
+    pub fn primary_color(&self) -> Option<[u8; 4]> {
+        self.fill
+            .as_ref()
+            .and_then(Paint::primary_color)
+            .or_else(|| self.stroke.as_ref().and_then(|s| s.paint.primary_color()))
     }
 }
 
@@ -233,6 +273,9 @@ impl Renderer for ReferenceRenderer {
             if i % 256 == 0 && token.is_cancelled() {
                 return Err(Cancelled);
             }
+            let Some(color) = obj.primary_color() else {
+                continue;
+            };
             if !obj.bounds.intersects(&tile) {
                 continue;
             }
@@ -245,7 +288,7 @@ impl Renderer for ReferenceRenderer {
                 let row = (y * ts) as usize * 4;
                 for x in x0..x1 {
                     let o = row + x as usize * 4;
-                    out.rgba[o..o + 4].copy_from_slice(&obj.color);
+                    out.rgba[o..o + 4].copy_from_slice(&color);
                 }
             }
         }
@@ -523,5 +566,160 @@ mod tests {
                 b.name()
             );
         }
+    }
+
+    fn render(obj: PathObj, r: TileRequest) -> TileBuf {
+        let g = Generation::new();
+        let scene = Scene { objects: vec![obj] };
+        let mut buf = TileBuf::new();
+        VelloCpuRenderer::new()
+            .render_tile(&scene, &r, &g.token(), &mut buf)
+            .unwrap();
+        buf
+    }
+
+    fn px(buf: &TileBuf, x: usize, y: usize) -> [u8; 4] {
+        let i = (y * TILE_SIZE as usize + x) * 4;
+        buf.rgba[i..i + 4].try_into().unwrap()
+    }
+
+    fn near(a: [u8; 4], b: [u8; 4], tol: i32) -> bool {
+        a.iter()
+            .zip(b)
+            .all(|(x, y)| (*x as i32 - y as i32).abs() <= tol)
+    }
+
+    fn square(size: f64) -> Arc<BezPath> {
+        use crate::kurbo::Rect as KRect;
+        Arc::new(KRect::new(0.0, 0.0, size, size).to_path(0.1))
+    }
+
+    fn styled(fill: Option<Paint>, stroke: Option<StrokeSpec>, t: Affine, size: f64) -> PathObj {
+        let b = square(size).bounding_box().inflate(20.0, 20.0);
+        let world = t.transform_rect_bbox(b);
+        PathObj::styled(1, world, square(size), t, fill, stroke)
+    }
+
+    #[test]
+    fn linear_gradient_runs_left_to_right_and_follows_the_transform() {
+        let grad = Paint::Linear {
+            p0: crate::kurbo::Point::new(0.0, 0.0),
+            p1: crate::kurbo::Point::new(100.0, 0.0),
+            stops: vec![
+                Stop {
+                    offset: 0.0,
+                    color: [255, 0, 0, 255],
+                },
+                Stop {
+                    offset: 1.0,
+                    color: [0, 0, 255, 255],
+                },
+            ],
+        };
+        // Square placed at (50, 20): local gradient x=0 maps to pixel x=50.
+        let t = Affine::translate((50.0, 20.0));
+        let buf = render(styled(Some(grad), None, t, 100.0), req());
+        assert!(
+            near(px(&buf, 52, 60), [250, 0, 5, 255], 12),
+            "left {:?}",
+            px(&buf, 52, 60)
+        );
+        assert!(
+            near(px(&buf, 100, 60), [127, 0, 128, 255], 14),
+            "middle {:?}",
+            px(&buf, 100, 60)
+        );
+        assert!(
+            near(px(&buf, 148, 60), [5, 0, 250, 255], 12),
+            "right {:?}",
+            px(&buf, 148, 60)
+        );
+        assert_eq!(
+            px(&buf, 20, 60),
+            [255, 255, 255, 255],
+            "outside is background"
+        );
+    }
+
+    #[test]
+    fn radial_gradient_starts_at_the_centre_colour() {
+        let grad = Paint::Radial {
+            center: crate::kurbo::Point::new(50.0, 50.0),
+            radius: 50.0,
+            stops: vec![
+                Stop {
+                    offset: 0.0,
+                    color: [0, 200, 0, 255],
+                },
+                Stop {
+                    offset: 1.0,
+                    color: [0, 0, 0, 255],
+                },
+            ],
+        };
+        let buf = render(styled(Some(grad), None, Affine::IDENTITY, 100.0), req());
+        assert!(near(px(&buf, 50, 50), [0, 200, 0, 255], 10));
+        let edge = px(&buf, 95, 50);
+        assert!(edge[1] < 40, "darkens towards the edge: {edge:?}");
+    }
+
+    #[test]
+    fn stroke_draws_the_outline_and_scales_with_the_object() {
+        let stroke = StrokeSpec::solid([0, 0, 0, 255], 10.0);
+        // 1:1: a 10px line centred on x=50 covers 45..55.
+        let t = Affine::translate((50.0, 50.0));
+        let buf = render(styled(None, Some(stroke.clone()), t, 100.0), req());
+        assert_eq!(px(&buf, 50, 100), [0, 0, 0, 255], "on the left edge");
+        assert_eq!(px(&buf, 100, 100), [255, 255, 255, 255], "hollow inside");
+        assert_eq!(
+            px(&buf, 44, 100),
+            [255, 255, 255, 255],
+            "just outside the stroke"
+        );
+        // Scaled 2x about the origin: width doubles to 20px, covering 90..110 horizontally.
+        let t = Affine::scale(2.0);
+        let buf = render(styled(None, Some(stroke), t, 50.0), req());
+        assert_eq!(px(&buf, 91, 50), [0, 0, 0, 255]);
+        assert_eq!(px(&buf, 109, 50), [0, 0, 0, 255]);
+        assert_eq!(px(&buf, 112, 50), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn dashes_leave_gaps() {
+        let mut stroke = StrokeSpec::solid([0, 0, 0, 255], 6.0);
+        stroke.dash = Some((vec![10.0, 10.0], 0.0));
+        let buf = render(
+            styled(None, Some(stroke), Affine::translate((20.0, 20.0)), 200.0),
+            req(),
+        );
+        // Along the top edge (y=20): dash 20..30 painted, gap 30..40 empty.
+        assert_eq!(px(&buf, 25, 20), [0, 0, 0, 255]);
+        assert_eq!(px(&buf, 35, 20), [255, 255, 255, 255]);
+        assert_eq!(px(&buf, 45, 20), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn fill_and_stroke_together_and_empty_gradient_is_skipped() {
+        let fill = Paint::Solid([200, 0, 0, 255]);
+        let stroke = StrokeSpec::solid([0, 0, 200, 255], 8.0);
+        let buf = render(
+            styled(
+                Some(fill),
+                Some(stroke),
+                Affine::translate((50.0, 50.0)),
+                100.0,
+            ),
+            req(),
+        );
+        assert_eq!(px(&buf, 100, 100), [200, 0, 0, 255]);
+        assert_eq!(px(&buf, 50, 100), [0, 0, 200, 255]);
+
+        let empty = Paint::Linear {
+            p0: crate::kurbo::Point::new(0.0, 0.0),
+            p1: crate::kurbo::Point::new(1.0, 0.0),
+            stops: vec![],
+        };
+        let buf = render(styled(Some(empty), None, Affine::IDENTITY, 100.0), req());
+        assert_eq!(px(&buf, 50, 50), [255, 255, 255, 255]);
     }
 }
