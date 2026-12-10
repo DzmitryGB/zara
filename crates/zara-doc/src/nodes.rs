@@ -19,6 +19,32 @@ pub struct Subpath {
     pub closed: bool,
 }
 
+impl Subpath {
+    /// The same outline traversed the other way. A closed subpath keeps its first anchor.
+    pub fn reversed(&self) -> Subpath {
+        let n = self.anchors.len();
+        let order: Vec<usize> = if self.closed && n > 0 {
+            std::iter::once(0).chain((1..n).rev()).collect()
+        } else {
+            (0..n).rev().collect()
+        };
+        Subpath {
+            closed: self.closed,
+            anchors: order
+                .into_iter()
+                .map(|i| {
+                    let a = self.anchors[i];
+                    Anchor {
+                        pos: a.pos,
+                        handle_in: a.handle_out,
+                        handle_out: a.handle_in,
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
 /// A whole path: one or more subpaths.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NodePath {
@@ -350,6 +376,57 @@ impl NodePath {
             }
         }
         best
+    }
+
+    /// Cut the path at anchor `n`.
+    ///
+    /// Returns the path with that subpath changed, and, for an interior anchor of an open
+    /// subpath, the second half as a subpath of its own (the caller decides where it
+    /// goes). On a closed subpath the cut opens it: it now starts and ends at `n`'s
+    /// position, with the arriving handle on the last copy and the leaving one on the
+    /// first. `None` for an end anchor of an open subpath (nothing to cut).
+    pub fn break_at(&self, n: NodeRef) -> Option<(NodePath, Option<Subpath>)> {
+        let sp = self.subpaths.get(n.sub)?;
+        let len = sp.anchors.len();
+        if n.idx >= len {
+            return None;
+        }
+        let mut out = self.clone();
+        if sp.closed {
+            let mut anchors: Vec<Anchor> =
+                (0..len).map(|k| sp.anchors[(n.idx + k) % len]).collect();
+            let cut = sp.anchors[n.idx];
+            anchors[0].handle_in = Vec2::ZERO;
+            anchors.push(Anchor {
+                pos: cut.pos,
+                handle_in: cut.handle_in,
+                handle_out: Vec2::ZERO,
+            });
+            out.subpaths[n.sub] = Subpath {
+                anchors,
+                closed: false,
+            };
+            Some((out, None))
+        } else {
+            if n.idx == 0 || n.idx + 1 >= len {
+                return None;
+            }
+            let mut first: Vec<Anchor> = sp.anchors[..=n.idx].to_vec();
+            first[n.idx].handle_out = Vec2::ZERO;
+            let mut second: Vec<Anchor> = sp.anchors[n.idx..].to_vec();
+            second[0].handle_in = Vec2::ZERO;
+            out.subpaths[n.sub] = Subpath {
+                anchors: first,
+                closed: false,
+            };
+            Some((
+                out,
+                Some(Subpath {
+                    anchors: second,
+                    closed: false,
+                }),
+            ))
+        }
     }
 
     /// Apply an affine map to every anchor and handle (e.g. into world space).

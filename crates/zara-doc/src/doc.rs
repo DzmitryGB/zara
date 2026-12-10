@@ -22,6 +22,8 @@ pub enum DocError {
     TooFewShapes,
     /// A boolean operation left nothing.
     EmptyResult,
+    /// None of the selected objects can be changed by this operation.
+    NothingToDo,
 }
 
 impl std::fmt::Display for DocError {

@@ -4,15 +4,13 @@
 //! refitted to Bézier curves so a circle minus a circle is still made of curves rather
 //! than thousands of line segments.
 
-use std::collections::HashSet;
-
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::single::SingleFloatOverlay;
 use kurbo::simplify::{simplify_bezpath, SimplifyOptLevel, SimplifyOptions};
-use kurbo::{Affine, BezPath, Ellipse, PathEl, Point, Rect, RoundedRect, Shape as _};
+use kurbo::{BezPath, Ellipse, PathEl, Point, Rect, RoundedRect, Shape as _};
 
-use crate::{Command, DocError, Document, Editor, Kind, Node, ObjId, SubTree};
+use crate::{DocError, Document, Editor, Kind, ObjId};
 
 /// The four operations. With several operands, `Subtract` removes every other operand
 /// from the bottom-most one; the rest combine all operands.
@@ -283,35 +281,10 @@ impl Editor {
         ids: &[ObjId],
         op: BoolOp,
     ) -> Result<(ObjId, Option<Rect>), DocError> {
-        let want: HashSet<ObjId> = ids.iter().copied().collect();
-        for id in ids {
-            let n = self.doc.node(*id).ok_or(DocError::NoSuchNode(*id))?;
-            if n.parent.is_none() {
-                return Err(DocError::WrongKind(*id)); // a layer is not an operand
-            }
-        }
-        // Walk the document in paint order, collecting the selected roots (selected
-        // nodes with no selected ancestor) and the leaf shapes under them.
-        let (mut roots, mut leaves) = (Vec::new(), Vec::new());
-        let mut stack: Vec<(ObjId, bool)> =
-            self.doc.roots().iter().rev().map(|r| (*r, false)).collect();
-        while let Some((id, inside)) = stack.pop() {
-            let Some(n) = self.doc.node(id) else { continue };
-            let selected = want.contains(&id);
-            if selected && !inside {
-                roots.push(id);
-            }
-            let inside = inside || selected;
-            if n.kind.is_container() {
-                stack.extend(n.kind.children().iter().rev().map(|c| (*c, inside)));
-            } else if inside && self.doc.is_visible(id) {
-                leaves.push(id);
-            }
-        }
+        let (roots, leaves) = crate::pathops::selected_shapes(&self.doc, ids)?;
         if leaves.len() < 2 {
             return Err(DocError::TooFewShapes);
         }
-
         let bounds = leaves
             .iter()
             .filter_map(|l| self.doc.bounds_of(*l))
@@ -326,48 +299,6 @@ impl Editor {
         if world.elements().is_empty() {
             return Err(DocError::EmptyResult);
         }
-
-        // The result goes where the bottom-most operand was.
-        let lowest = roots[0];
-        let parent = self
-            .doc
-            .node(lowest)
-            .and_then(|n| n.parent)
-            .ok_or(DocError::BadIndex)?;
-        let index = self
-            .doc
-            .node(parent)
-            .and_then(|p| p.kind.children().iter().position(|c| *c == lowest))
-            .ok_or(DocError::BadIndex)?;
-        let inv = self
-            .doc
-            .world_transform(parent)
-            .map(|t| t.inverse())
-            .filter(|t| t.determinant().is_finite())
-            .unwrap_or(Affine::IDENTITY);
-
-        // Style from the bottom-most operand; borrow a fill from another if it has none.
-        let mut style = self
-            .doc
-            .node(leaves[0])
-            .map(|n| n.style.clone())
-            .unwrap_or_default();
-        if style.fill.is_none() {
-            style.fill = leaves
-                .iter()
-                .filter_map(|l| self.doc.node(*l))
-                .find_map(|n| n.style.fill.clone());
-        }
-        let id = self.doc.alloc_id();
-        let node = Node::new(id, Kind::Path(inv * world)).with_style(style);
-
-        let mut cmds: Vec<Command> = roots.iter().map(|r| Command::Remove { id: *r }).collect();
-        cmds.push(Command::Add {
-            parent: Some(parent),
-            index,
-            subtree: SubTree::single(node),
-        });
-        let dirty = self.exec(Command::Batch(cmds))?;
-        Ok((id, dirty))
+        self.replace_with_path(&roots, &leaves, world)
     }
 }

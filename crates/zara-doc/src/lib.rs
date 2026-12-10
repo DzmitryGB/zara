@@ -10,6 +10,7 @@ pub mod handles;
 mod layers;
 mod model;
 pub mod nodes;
+mod pathops;
 pub mod pen;
 mod scene;
 mod selection;
