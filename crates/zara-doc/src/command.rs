@@ -273,6 +273,8 @@ pub struct Editor {
     /// undo and redo (see `state_id`).
     undo: Vec<(Command, u64)>,
     redo: Vec<(Command, u64)>,
+    /// Merge key of the top undo entry, if it may absorb further edits (see `exec_merging`).
+    merge_key: Option<u64>,
     /// Serial given to the next edit; never reused.
     next_serial: u64,
 }
@@ -294,6 +296,7 @@ impl Editor {
             undo: vec![],
             redo: vec![],
             next_serial: 1,
+            merge_key: None,
         }
     }
 
@@ -303,6 +306,7 @@ impl Editor {
             undo: vec![],
             redo: vec![],
             next_serial: 1,
+            merge_key: None,
         }
     }
 
@@ -312,7 +316,45 @@ impl Editor {
         self.undo.push((inverse, self.next_serial));
         self.next_serial += 1;
         self.redo.clear();
+        self.merge_key = None;
         Ok(dirty)
+    }
+
+    /// Like `exec`, but a run of calls with the same `key` is one undo step: dragging a
+    /// colour slider makes dozens of edits that should undo together. The step's inverse
+    /// is the inverses of the whole run, newest first, so undoing walks back through
+    /// every state to the one before the run (even if some edits changed nothing). Call
+    /// `seal` to end a run, for instance when the selection changes, so the next edit
+    /// starts a new step.
+    pub fn exec_merging(&mut self, cmd: Command, key: u64) -> Result<Option<Rect>, DocError> {
+        let (inverse, dirty) = self.doc.apply(cmd)?;
+        let serial = self.next_serial;
+        self.next_serial += 1;
+        if self.merge_key == Some(key) && !self.undo.is_empty() {
+            let top = self.undo.last_mut().expect("checked non-empty");
+            let mut steps = Vec::new();
+            for c in [
+                inverse,
+                std::mem::replace(&mut top.0, Command::Batch(vec![])),
+            ] {
+                match c {
+                    Command::Batch(items) => steps.extend(items),
+                    one => steps.push(one),
+                }
+            }
+            top.0 = Command::Batch(steps);
+            top.1 = serial; // a new document state, though no new undo entry
+        } else {
+            self.undo.push((inverse, serial));
+        }
+        self.redo.clear();
+        self.merge_key = Some(key);
+        Ok(dirty)
+    }
+
+    /// End the current merging run: the next `exec_merging` starts a fresh undo step.
+    pub fn seal(&mut self) {
+        self.merge_key = None;
     }
 
     /// Identifies the document's current content among the states of this history:
@@ -338,6 +380,7 @@ impl Editor {
         };
         let (inverse, dirty) = self.doc.apply(cmd)?;
         self.redo.push((inverse, serial));
+        self.merge_key = None;
         Ok(dirty)
     }
 
@@ -347,6 +390,7 @@ impl Editor {
         };
         let (inverse, dirty) = self.doc.apply(cmd)?;
         self.undo.push((inverse, serial));
+        self.merge_key = None;
         Ok(dirty)
     }
 

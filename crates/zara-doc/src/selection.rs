@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use kurbo::{Affine, Point, Rect};
 
-use crate::{Command, Document, ObjId};
+use crate::{Command, Document, ObjId, Style};
 
 /// How a rubber band decides what it selects.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -202,6 +202,36 @@ impl Document {
             })
             .collect();
         Command::Batch(cmds)
+    }
+
+    /// A command that changes the style of every painted shape in `ids` (and inside any
+    /// groups among them) by applying `f` to a copy of its current style.
+    pub fn restyle_command(&self, ids: &[ObjId], f: impl Fn(&mut Style)) -> Command {
+        let mut cmds = Vec::new();
+        for id in ids {
+            for shape in self.subtree_ids(*id) {
+                let Some(n) = self.node(shape) else { continue };
+                if n.kind.is_container() {
+                    continue;
+                }
+                let mut style = n.style.clone();
+                f(&mut style);
+                if style != n.style {
+                    cmds.push(Command::SetStyle { id: shape, style });
+                }
+            }
+        }
+        Command::Batch(cmds)
+    }
+
+    /// The style of the first painted shape in `ids` (looking inside groups), which is
+    /// what a properties panel shows for a selection.
+    pub fn first_style(&self, ids: &[ObjId]) -> Option<Style> {
+        ids.iter()
+            .flat_map(|id| self.subtree_ids(*id))
+            .filter_map(|id| self.node(id))
+            .find(|n| !n.kind.is_container())
+            .map(|n| n.style.clone())
     }
 
     /// One undoable step that removes `ids` (and everything under them).

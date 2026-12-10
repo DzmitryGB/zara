@@ -46,6 +46,7 @@ cargo run --release -p zara-app
 | Ctrl++ / Ctrl+- | Zoom in or out about the centre of the window |
 | Ctrl+0 / Ctrl+1 / Ctrl+2 | Fit everything / 100% / zoom to the selection |
 | Arrow keys | Nudge the selection by 1 unit (Shift: 10); each press is one undo step |
+| Side panel (right) | Collapsible sections; the `»` button folds the whole panel to a strip. **Properties** edits the selection's fill and stroke: tick boxes turn them on or off, a swatch opens an HSV colour picker (colour square, hue, alpha, hex field), and the width box sets stroke width. A run of changes from one drag is a single undo step. |
 | Middle drag | Pan |
 | Scroll | Zoom (4 steps per octave, about the cursor) |
 
@@ -63,7 +64,7 @@ so zooming shows a soft image straight away rather than blank space.
 | `ZARA_SELFTEST=1` | Scripted pan, zoom and window resizes; prints frame-interval percentiles and the longest backend GUI-thread times, then quits. |
 | `ZARA_SCREENSHOT=file.png` | Saves the canvas once all tiles are rendered, then quits. |
 | `ZARA_SHOT_ZOOM=n` | With `ZARA_SCREENSHOT`: after the first full render, zoom `n` steps about the centre and save the next frame. |
-| `ZARA_SHOT_DRAG=move\|scale\|rotate` | With `ZARA_SCREENSHOT` (`1` means `move`): select a region, start a drag, drop it, then undo. Saves `file.png` (selected), `file-drag.png` (mid-drag), `file-moved.png` and `file-undo.png`. `scale` drags the south-east handle out by half the box, `rotate` sweeps the rotation handle 30 degrees. `file` saves the document, edits and undoes (checking the unsaved-changes flag), starts a new document, tries to open missing and non-Zara files, and reopens the saved one (`file-before.png` and `file-after.png` must be identical). `fit` zooms to the selection, then to everything, then to 100%, logging where the content lands. `snap` drags a selection to 1.5 px off a grid line and logs whether it lands exactly on it. `draw` previews an ellipse, creates a rectangle, an ellipse and a line, then undoes them (`file-before.png`, `-preview`, `-drawn`, `-undone`). |
+| `ZARA_SHOT_DRAG=move\|scale\|rotate` | With `ZARA_SCREENSHOT` (`1` means `move`): select a region, start a drag, drop it, then undo. Saves `file.png` (selected), `file-drag.png` (mid-drag), `file-moved.png` and `file-undo.png`. `scale` drags the south-east handle out by half the box, `rotate` sweeps the rotation handle 30 degrees. `style` recolours the selection with a 25-step slider-like run plus stroke changes, undoes it in three steps and captures the panel (`file-panel.png`). `file` saves the document, edits and undoes (checking the unsaved-changes flag), starts a new document, tries to open missing and non-Zara files, and reopens the saved one (`file-before.png` and `file-after.png` must be identical). `fit` zooms to the selection, then to everything, then to 100%, logging where the content lands. `snap` drags a selection to 1.5 px off a grid line and logs whether it lands exactly on it. `draw` previews an ellipse, creates a rectangle, an ellipse and a line, then undoes them (`file-before.png`, `-preview`, `-drawn`, `-undone`). |
 | `ZARA_DELAY_MS=n` | Slow every tile down by `n` ms, to make the scaled zoom preview visible. |
 | `ZARA_THREADS=N` | Render worker count (default: cores - 1). |
 | `QT_QPA_PLATFORM=xcb` | Use X11. The Wayland platform has hung in this environment. |

@@ -28,6 +28,18 @@ pub enum Paint {
     },
 }
 
+impl Paint {
+    /// One colour standing for the paint: the colour itself, or a gradient's first stop.
+    pub fn primary_color(&self) -> Option<[u8; 4]> {
+        match self {
+            Paint::Solid(c) => Some(*c),
+            Paint::Linear { stops, .. } | Paint::Radial { stops, .. } => {
+                stops.first().map(|s| s.color)
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Join {
     Miter,

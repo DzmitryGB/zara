@@ -170,9 +170,15 @@ ApplicationWindow {
         }
     }
 
+    SidePanel {
+        id: panel
+        backend: backend
+        anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
+    }
+
     TileCanvas {
         id: canvas
-        anchors.fill: parent
+        anchors { left: parent.left; top: parent.top; bottom: parent.bottom; right: panel.left }
 
         onViewChanged: backend.updateView(width * dpr, height * dpr, panX, panY, zoomIndex, dpr)
 
@@ -585,7 +591,7 @@ ApplicationWindow {
         }
     }
     Row {
-        anchors { right: parent.right; top: parent.top; margins: 8 }
+        anchors { right: canvas.right; top: parent.top; margins: 8 }
         spacing: 4
         z: 10
         Button { action: actGrid; text: "Grid snap (G)" }
@@ -638,9 +644,10 @@ ApplicationWindow {
             var p = backend.screenshotPath()
             return suffix === "" ? p : p.replace(/\.png$/, "-" + suffix + ".png")
         }
-        function save(suffix, then, keepRunning) {
+        function save(suffix, then, keepRunning, item) {
             running = false
-            canvas.grabToImage(function(result) {
+            var target = item ? item : canvas
+            target.grabToImage(function(result) {
                 result.saveToFile(name(suffix))
                 console.log('saved ' + name(suffix) + ' busy=' + backend.busy + ' sel=' + backend.selectionCount)
                 if (then) { running = true; then() }
@@ -662,6 +669,49 @@ ApplicationWindow {
                 save("", null)
             }
         }
+        // Recolour the selection the way a slider drag does (many edits in a row), check it
+        // undoes as one step, and capture the properties panel with the picker open.
+        function styleScript() {
+            if (!idle()) return
+            if (stage === 0) {
+                backend.marquee(canvas.worldX(canvas.width * 0.3), canvas.worldY(canvas.height * 0.3),
+                                canvas.worldX(canvas.width * 0.5), canvas.worldY(canvas.height * 0.5), false, false)
+                stage = 1
+            } else if (stage === 1) {
+                console.log("stylecheck before: fill=" + backend.styleFill + " on=" + backend.styleFillOn
+                            + " stroke=" + backend.styleStroke + " on=" + backend.styleStrokeOn
+                            + " width=" + backend.styleStrokeWidth + " selected=" + backend.selectionCount)
+                stage = 2
+                save("before", null, true)
+            } else if (stage === 2) {
+                // A 24-step drag across the colour square.
+                for (var i = 0; i <= 24; i++) {
+                    var c = Qt.hsva(i / 30, 0.4 + i * 0.02, 0.9, 1)
+                    backend.setFill(String(c), true)
+                }
+                backend.setStroke("#cc0033", true)
+                backend.setStrokeWidth(3)
+                backend.setStrokeWidth(5)
+                console.log("stylecheck after: fill=" + backend.styleFill + " stroke=" + backend.styleStroke
+                            + " width=" + backend.styleStrokeWidth)
+                panel.pickerOpen = "fill"
+                stage = 3
+            } else if (stage === 3) {
+                stage = 4
+                save("panel", function() {
+                    save("after", function() {
+                        backend.undo(); backend.undo(); backend.undo()
+                        console.log("stylecheck after 3 undos (fill run, stroke colour, width run): fill=" + backend.styleFill
+                                    + " stroke=" + backend.styleStroke + " strokeOn=" + backend.styleStrokeOn
+                                    + " width=" + backend.styleStrokeWidth + " canUndo=" + backend.canUndo)
+                    }, false, null)
+                }, false, panel)
+            } else if (stage === 4) {
+                stage = 5
+                save("undone", null)
+            }
+        }
+
         // Save, edit, undo, new, reopen: the file round trip and the modified flag.
         function fileScript() {
             if (!idle()) return
@@ -814,6 +864,7 @@ ApplicationWindow {
             if (kind === "snap") { snapScript(); return }
             if (kind === "fit") { fitScript(); return }
             if (kind === "file") { fileScript(); return }
+            if (kind === "style") { styleScript(); return }
             var xform = kind === "scale" || kind === "rotate"
             if (stage === 0) {                       // wait for the first full render, then select
                 quiet = idle() ? quiet + 1 : 0

@@ -73,6 +73,11 @@ pub mod qobject {
         #[qproperty(f64, pv_y0, cxx_name = "pvY0")]
         #[qproperty(f64, pv_x1, cxx_name = "pvX1")]
         #[qproperty(f64, pv_y1, cxx_name = "pvY1")]
+        #[qproperty(QString, style_fill, cxx_name = "styleFill")]
+        #[qproperty(bool, style_fill_on, cxx_name = "styleFillOn")]
+        #[qproperty(QString, style_stroke, cxx_name = "styleStroke")]
+        #[qproperty(bool, style_stroke_on, cxx_name = "styleStrokeOn")]
+        #[qproperty(f64, style_stroke_width, cxx_name = "styleStrokeWidth")]
         #[qproperty(QString, file_path, cxx_name = "filePath")]
         #[qproperty(bool, modified)]
         #[qproperty(bool, snap_grid, cxx_name = "snapGrid")]
@@ -218,6 +223,21 @@ pub mod qobject {
         #[cxx_name = "contentBounds"]
         fn content_bounds(self: &Backend) -> QRectF;
 
+        /// Properties panel: set the fill colour ("#RRGGBB" or "#AARRGGBB") of the
+        /// selection, or remove the fill (`on` false). Edits made in a row (a colour
+        /// slider drag) undo as one step.
+        #[qinvokable]
+        #[cxx_name = "setFill"]
+        fn set_fill(self: Pin<&mut Backend>, color: &QString, on: bool);
+
+        #[qinvokable]
+        #[cxx_name = "setStroke"]
+        fn set_stroke(self: Pin<&mut Backend>, color: &QString, on: bool);
+
+        #[qinvokable]
+        #[cxx_name = "setStrokeWidth"]
+        fn set_stroke_width(self: Pin<&mut Backend>, width: f64);
+
         /// Start an empty document.
         #[qinvokable]
         #[cxx_name = "newDocument"]
@@ -348,6 +368,26 @@ impl Renderer for SlowRenderer {
 }
 
 /// World units -> device pixels, 4 zoom levels per octave.
+/// "#RRGGBB" or "#AARRGGBB" (what QML colours print as) to RGBA bytes.
+fn parse_color(s: &str) -> Option<[u8; 4]> {
+    let h = s.strip_prefix('#')?;
+    let byte = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok();
+    match h.len() {
+        6 => Some([byte(0)?, byte(2)?, byte(4)?, 255]),
+        8 => Some([byte(2)?, byte(4)?, byte(6)?, byte(0)?]),
+        _ => None,
+    }
+}
+
+/// RGBA bytes as "#RRGGBB", or "#AARRGGBB" when not opaque.
+fn color_string(c: [u8; 4]) -> String {
+    if c[3] == 255 {
+        format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+    } else {
+        format!("#{:02x}{:02x}{:02x}{:02x}", c[3], c[0], c[1], c[2])
+    }
+}
+
 fn level_scale(zi: i32) -> f32 {
     2f32.powf(zi as f32 / 4.0)
 }
@@ -364,6 +404,11 @@ pub struct BackendRust {
     pv_y0: f64,
     pv_x1: f64,
     pv_y1: f64,
+    style_fill: QString,
+    style_fill_on: bool,
+    style_stroke: QString,
+    style_stroke_on: bool,
+    style_stroke_width: f64,
     file_path: QString,
     modified: bool,
     /// `Editor::state_id` when the document was last opened or saved.
@@ -459,6 +504,7 @@ struct Snapshot {
     can_undo: bool,
     can_redo: bool,
     modified: bool,
+    style: Option<Style>,
     busy: bool,
 }
 
@@ -486,6 +532,11 @@ impl Default for BackendRust {
             pv_y0: 0.0,
             pv_x1: 0.0,
             pv_y1: 0.0,
+            style_fill: QString::default(),
+            style_fill_on: false,
+            style_stroke: QString::default(),
+            style_stroke_on: false,
+            style_stroke_width: 1.0,
             file_path: QString::default(),
             modified: false,
             saved_state: 0,
@@ -621,6 +672,7 @@ impl BackendRust {
             can_undo: ed.is_some_and(|e| e.can_undo()),
             can_redo: ed.is_some_and(|e| e.can_redo()),
             modified: ed.is_some_and(|e| e.state_id() != self.saved_state),
+            style: ed.and_then(|e| e.doc.first_style(self.selection.ids())),
             busy: !self.inflight.is_empty(),
         }
     }
@@ -713,6 +765,14 @@ impl BackendRust {
             }
         }
         self.request_tiles();
+    }
+
+    /// End any run of merged edits (the selection is changing, so the next style edit
+    /// is a new undo step).
+    fn seal_history(&mut self) {
+        if let Some(ed) = self.editor.as_mut() {
+            ed.seal();
+        }
     }
 
     /// Rebuild the whole render scene from the document.
@@ -980,6 +1040,68 @@ impl qobject::Backend {
         self.sync();
     }
 
+    /// Apply a style change to the selection as a merging edit: a run of changes of the
+    /// same `kind` on the same objects (a slider drag) is one undo step.
+    fn restyle(mut self: Pin<&mut Self>, kind: u64, f: impl Fn(&mut Style)) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            if this.selection.is_empty() || this.move_active {
+                return;
+            }
+            let Some(ed) = this.editor.as_mut() else {
+                return;
+            };
+            let cmd = ed.doc.restyle_command(this.selection.ids(), f);
+            if matches!(&cmd, Command::Batch(c) if c.is_empty()) {
+                return;
+            }
+            // Same kind on the same objects: same run.
+            let key = this
+                .selection
+                .ids()
+                .iter()
+                .fold(0xcbf2_9ce4_8422_2325 ^ kind, |h, id| {
+                    (h ^ id.0).wrapping_mul(0x0100_0000_01b3)
+                });
+            let dirty = ed.exec_merging(cmd, key).ok().flatten();
+            this.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+        }
+        self.sync();
+    }
+
+    pub fn set_fill(self: Pin<&mut Self>, color: &QString, on: bool) {
+        let Some(c) = parse_color(&String::from(color)) else {
+            return;
+        };
+        self.restyle(1, move |s| {
+            s.fill = on.then_some(Paint::Solid(c));
+        });
+    }
+
+    pub fn set_stroke(self: Pin<&mut Self>, color: &QString, on: bool) {
+        let Some(c) = parse_color(&String::from(color)) else {
+            return;
+        };
+        self.restyle(2, move |s| {
+            if !on {
+                s.stroke = None;
+            } else if let Some(k) = s.stroke.as_mut() {
+                k.paint = Paint::Solid(c);
+            } else {
+                s.stroke = Some(Stroke::solid(c, 1.0));
+            }
+        });
+    }
+
+    pub fn set_stroke_width(self: Pin<&mut Self>, width: f64) {
+        let w = width.clamp(0.0, 10_000.0);
+        self.restyle(3, move |s| {
+            if let Some(k) = s.stroke.as_mut() {
+                k.width = w;
+            }
+        });
+    }
+
     pub fn new_document(mut self: Pin<&mut Self>) {
         self.as_mut()
             .rust_mut()
@@ -1057,11 +1179,40 @@ impl qobject::Backend {
         self.as_mut().set_can_undo(snap.can_undo);
         self.as_mut().set_can_redo(snap.can_redo);
         self.as_mut().set_modified(snap.modified);
+        // The panel shows the first shape's style; with nothing selected it keeps the last.
+        if let Some(st) = &snap.style {
+            let (fill, fill_on) = match &st.fill {
+                Some(p) => (
+                    color_string(p.primary_color().unwrap_or([0, 0, 0, 255])),
+                    true,
+                ),
+                None => (self.style_fill.to_string(), false),
+            };
+            let (stroke, stroke_on, width) = match &st.stroke {
+                Some(k) => (
+                    color_string(k.paint.primary_color().unwrap_or([0, 0, 0, 255])),
+                    true,
+                    k.width,
+                ),
+                None => (
+                    self.style_stroke.to_string(),
+                    false,
+                    self.style_stroke_width,
+                ),
+            };
+            self.as_mut().set_style_fill(QString::from(fill.as_str()));
+            self.as_mut().set_style_fill_on(fill_on);
+            self.as_mut()
+                .set_style_stroke(QString::from(stroke.as_str()));
+            self.as_mut().set_style_stroke_on(stroke_on);
+            self.as_mut().set_style_stroke_width(width);
+        }
         self.as_mut().set_busy(snap.busy);
     }
 
     pub fn press(mut self: Pin<&mut Self>, x: f64, y: f64, tol: f64, shift: bool) -> i32 {
         let this = self.as_mut().rust_mut().get_mut();
+        this.seal_history();
         let Some(ed) = this.editor.as_ref() else {
             return 0;
         };
@@ -1084,6 +1235,7 @@ impl qobject::Backend {
         additive: bool,
     ) {
         let this = self.as_mut().rust_mut().get_mut();
+        this.seal_history();
         let Some(ed) = this.editor.as_ref() else {
             return;
         };
@@ -1099,6 +1251,7 @@ impl qobject::Backend {
 
     pub fn select_all(mut self: Pin<&mut Self>) {
         let this = self.as_mut().rust_mut().get_mut();
+        this.seal_history();
         if let Some(ed) = this.editor.as_ref() {
             this.selection.select_all(&ed.doc);
         }
@@ -1106,7 +1259,9 @@ impl qobject::Backend {
     }
 
     pub fn clear_selection(mut self: Pin<&mut Self>) {
-        self.as_mut().rust_mut().get_mut().selection.clear();
+        let this = self.as_mut().rust_mut().get_mut();
+        this.seal_history();
+        this.selection.clear();
         self.sync();
     }
 
