@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use kurbo::{ParamCurveNearest, Point, Rect, Shape};
+use kurbo::{ParamCurveNearest, Point, Rect};
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{RTree, AABB};
 
@@ -18,6 +18,10 @@ pub enum DocError {
     Cycle(ObjId),
     BadIndex,
     WrongKind(ObjId),
+    /// A boolean operation needs at least two shapes.
+    TooFewShapes,
+    /// A boolean operation left nothing.
+    EmptyResult,
 }
 
 impl std::fmt::Display for DocError {
@@ -233,7 +237,7 @@ impl Document {
         let Some(path) = n.kind.local_path() else {
             return false;
         };
-        if n.style.fill.is_some() && path.winding(local) != 0 {
+        if n.style.fill.is_some() && crate::geom::winding(&path, local) != 0 {
             return true;
         }
         let scale = mean_scale(world).max(1e-12);
@@ -283,7 +287,8 @@ impl Document {
         }
         // Otherwise the rectangle can only touch by lying inside the filled area.
         n.style.fill.is_some()
-            && path.winding(Point::new((r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5)) != 0
+            && crate::geom::winding(&path, Point::new((r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5))
+                != 0
     }
 
     /// Topmost visible shape under `p` (world space). `tol` is a stroke

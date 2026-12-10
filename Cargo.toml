@@ -11,3 +11,13 @@ publish = false
 debug = 1
 lto = "thin"
 codegen-units = 1
+
+# Tests and the benchmark helpers exercise geometry code that is far too slow unoptimised.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.zara-doc]
+opt-level = 3
