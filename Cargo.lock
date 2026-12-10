@@ -2970,6 +2970,7 @@ dependencies = [
  "cxx-qt-lib",
  "serde_json",
  "zara-doc",
+ "zara-interop",
  "zara-render",
 ]
 
@@ -2991,6 +2992,16 @@ dependencies = [
  "rstar",
  "serde",
  "serde_json",
+ "zara-render",
+]
+
+[[package]]
+name = "zara-interop"
+version = "0.0.0"
+dependencies = [
+ "resvg",
+ "usvg",
+ "zara-doc",
  "zara-render",
 ]
 

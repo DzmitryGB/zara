@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/zara-render", "crates/zara-bench", "crates/zara-window", "crates/zara-doc", "crates/zara-app"]
+members = ["crates/zara-render", "crates/zara-bench", "crates/zara-window", "crates/zara-doc", "crates/zara-interop", "crates/zara-app"]
 
 [workspace.package]
 edition = "2021"

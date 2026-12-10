@@ -1,0 +1,13 @@
+[package]
+name = "zara-interop"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+usvg = "0.51.0"
+zara-doc = { path = "../zara-doc" }
+
+[dev-dependencies]
+resvg = "0.51.0"
+zara-render = { path = "../zara-render" }
