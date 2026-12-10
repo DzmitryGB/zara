@@ -1,6 +1,6 @@
 # zara-interop
 
-Interchange with other formats. Today: SVG import and PNG export (`import_svg`), built on
+Interchange with other formats. Today: SVG import, PNG export and PDF export (`import_svg`), built on
 [usvg](https://crates.io/crates/usvg), which parses the file and resolves CSS, units, `use`,
 inheritance, `viewBox` and `preserveAspectRatio` before Zara maps the result onto the document.
 
@@ -70,3 +70,24 @@ inch), so `dpi / 96` is the scale; the density is stored in the file (pHYs).
   120k to 1M drawn pixels differ, all anti-aliasing), an area equals the same region of the
   full export pixel for pixel, translucent art over a transparent or coloured background,
   hidden objects excluded, and refused requests write nothing.
+
+## PDF export
+
+`export_pdf(doc, &PdfOptions { area, margin, title })` writes a one-page, true-vector PDF with
+[krilla](https://crates.io/crates/krilla). It is built from the same flattened scene as the
+canvas and the PNG export, so paint order, transforms, gradients and strokes match the screen.
+
+- **Page:** the area is everything visible (strokes included, rounded out) or any rectangle,
+  plus an optional margin. Document units are CSS pixels, the page is in points, so 96 px is
+  exactly 1 inch. PDF pages top out at 200 inches a side (`PdfError::TooLarge`).
+- **Drawn as vectors:** fills and strokes (width, joins, caps, miter limit, dashes), solid
+  colours with alpha, linear and radial gradients (with their own transform and per-stop
+  alpha). Text is already outlines, so no fonts are embedded. Title and creator are set.
+- **Not yet:** spread methods other than pad (they come in as pad), raster images, multiple
+  pages or artboards, PDF/A or PDF/X conformance, CMYK.
+- **Speed:** 20,000 stroked shapes take about 0.17 s and give a 447 KB file.
+- **Tested** by rasterising with poppler's `pdftoppm` and comparing with resvg (0 of 120,000
+  drawn pixels differ on one drawing; 111 of 28,244 on a gradient, dash, join and skew
+  drawing; 32 of 441,000 at 4x, i.e. it stays sharp), page sizes and metadata with `pdfinfo`,
+  margins, areas, hidden objects, and refusals. Those tests skip themselves if poppler is not
+  installed.

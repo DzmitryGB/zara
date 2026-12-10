@@ -5,6 +5,7 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+krilla = "0.8.2"
 png = "0.18.1"
 usvg = "0.51.0"
 zara-doc = { path = "../zara-doc" }
