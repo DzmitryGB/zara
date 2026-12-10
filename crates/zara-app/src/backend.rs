@@ -12,8 +12,8 @@ use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use zara_doc::kurbo::Affine;
 use zara_doc::{build_scene, Command, Editor, Kind, Node, Paint, Stroke, Style, SubTree};
 use zara_render::{
-    Generation, Scene, TileBuf, TileCache, TileKey, TilePool, TileRequest, VelloCpuRenderer,
-    TILE_SIZE,
+    Cancelled, Generation, Renderer, Scene, TileBuf, TileCache, TileKey, TilePool, TileRequest,
+    Token, VelloCpuRenderer, TILE_SIZE,
 };
 
 #[cxx_qt::bridge]
@@ -77,6 +77,10 @@ pub mod qobject {
 
         #[qinvokable]
         fn stats(self: &Backend) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "screenshotZoom"]
+        fn screenshot_zoom(self: &Backend) -> i32;
     }
 
     impl cxx_qt::Threading for Backend {}
@@ -119,6 +123,26 @@ unsafe fn give_tile(canvas: *mut QObject, key: TileKey, tile: &Arc<TileBuf>) {
 #[no_mangle]
 pub unsafe extern "C" fn zara_release_tile(owner: *mut c_void) {
     drop(unsafe { Arc::from_raw(owner as *const TileBuf) });
+}
+
+/// Test-only renderer that sleeps before each tile (`ZARA_DELAY_MS`).
+struct SlowRenderer(VelloCpuRenderer, std::time::Duration);
+
+impl Renderer for SlowRenderer {
+    fn name(&self) -> &'static str {
+        "vello_cpu (slowed)"
+    }
+
+    fn render_tile(
+        &mut self,
+        scene: &Scene,
+        req: &TileRequest,
+        token: &Token,
+        out: &mut TileBuf,
+    ) -> Result<(), Cancelled> {
+        std::thread::sleep(self.1);
+        self.0.render_tile(scene, req, token, out)
+    }
 }
 
 /// World units -> device pixels, 4 zoom levels per octave.
@@ -275,7 +299,18 @@ impl qobject::Backend {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or_else(|| cores.saturating_sub(1).max(1));
-        let pool = TilePool::with_notifier(threads, || Box::new(VelloCpuRenderer::new()), notify);
+        // Debug knob: slow every tile down to make the zoom preview easy to see.
+        let delay = std::env::var("ZARA_DELAY_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map(std::time::Duration::from_millis);
+        let make = move || -> Box<dyn Renderer> {
+            match delay {
+                Some(d) => Box::new(SlowRenderer(VelloCpuRenderer::new(), d)),
+                None => Box::new(VelloCpuRenderer::new()),
+            }
+        };
+        let pool = TilePool::with_notifier(threads, make, notify);
         self.as_mut().rust_mut().pool = Some(pool);
     }
 
@@ -412,6 +447,13 @@ impl qobject::Backend {
                 .unwrap_or_default()
                 .as_str(),
         )
+    }
+
+    pub fn screenshot_zoom(&self) -> i32 {
+        std::env::var("ZARA_SHOT_ZOOM")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
     }
 
     pub fn self_test(&self) -> bool {

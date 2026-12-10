@@ -15,7 +15,9 @@ compiler. On Debian: `qt6-base-dev qt6-declarative-dev cmake` and the
 cargo run --release -p zara-app
 ```
 
-Drag to pan, scroll to zoom (4 steps per octave, about the cursor).
+Drag to pan, scroll to zoom (4 steps per octave, about the cursor). While tiles for a
+new zoom level render, tiles from the two most recent levels are drawn scaled underneath,
+so zooming shows a soft image straight away rather than blank space.
 
 ## Debug environment variables
 
@@ -23,6 +25,8 @@ Drag to pan, scroll to zoom (4 steps per octave, about the cursor).
 | --- | --- |
 | `ZARA_SELFTEST=1` | Scripted pan, zoom and window resizes; prints frame-interval percentiles and the longest backend GUI-thread times, then quits. |
 | `ZARA_SCREENSHOT=file.png` | Saves the canvas once all tiles are rendered, then quits. |
+| `ZARA_SHOT_ZOOM=n` | With `ZARA_SCREENSHOT`: after the first full render, zoom `n` steps about the centre and save the next frame. |
+| `ZARA_DELAY_MS=n` | Slow every tile down by `n` ms, to make the scaled zoom preview visible. |
 | `ZARA_THREADS=N` | Render worker count (default: cores - 1). |
 | `QT_QPA_PLATFORM=xcb` | Use X11. The Wayland platform has hung in this environment. |
 | `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software` | Headless run for the self-test; works when the session is locked. |

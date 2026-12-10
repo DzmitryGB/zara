@@ -54,20 +54,33 @@ ApplicationWindow {
     }
 
     // `ZARA_SCREENSHOT=file.png` renders the first complete frame, saves it and quits.
+    // With `ZARA_SHOT_ZOOM=n` it then zooms n steps about the centre and saves the very
+    // next frames instead (combine with `ZARA_DELAY_MS` to catch the scaled preview).
     Timer {
         id: shot
         interval: 100
         repeat: true
         running: backend.screenshotPath() !== ""
         property int quiet: 0
+        property bool zoomed: false
+        function grab() {
+            running = false
+            console.log('screenshot: busy=' + backend.busy + ' zoom=' + canvas.zoomIndex + ' tiles=' + canvas.tileCount)
+            canvas.grabToImage(function(result) {
+                result.saveToFile(backend.screenshotPath())
+                Qt.quit()
+            })
+        }
         onTriggered: {
+            if (zoomed) { grab(); return }
             quiet = (!backend.busy && canvas.tileCount > 0) ? quiet + 1 : 0
-            if (quiet >= 3) {
-                running = false
-                canvas.grabToImage(function(result) {
-                    result.saveToFile(backend.screenshotPath())
-                    Qt.quit()
-                })
+            if (quiet < 3) return
+            var z = backend.screenshotZoom()
+            if (z !== 0) {
+                zoomed = true
+                canvas.zoomAt(z, canvas.width / 2, canvas.height / 2)
+            } else {
+                grab()
             }
         }
     }

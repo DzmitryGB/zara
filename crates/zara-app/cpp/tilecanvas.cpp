@@ -10,6 +10,13 @@ constexpr int kMinZoom = -16;
 constexpr int kMaxZoom = 16;
 
 double levelScale(int zi) { return qPow(2.0, zi / 4.0); }
+
+// A zoom key packs zoom index and DPR as zi * 1000 + dpr * 100 (DPR part < 500).
+int zoomIndexOf(int key) { return qRound(key / 1000.0); }
+int dprPartOf(int key) { return key - zoomIndexOf(key) * 1000; }
+
+// Previous zoom levels kept (besides the current one) for the scaled preview.
+constexpr int kFallbackLevels = 2;
 }  // namespace
 
 TileCanvas::TileCanvas(QQuickItem *parent) : QQuickItem(parent) {
@@ -22,7 +29,7 @@ double TileCanvas::dpr() const {
 }
 
 int TileCanvas::zoomKey() const {
-    return m_zoomIndex * 1000 + qRound(dpr() * 100.0);
+    return m_zoomIndex * 1000 + qMin(qRound(dpr() * 100.0), 499);
 }
 
 void TileCanvas::panBy(double dx, double dy) {
@@ -41,6 +48,7 @@ void TileCanvas::zoomAt(int step, double x, double y) {
     m_panX = (m_panX + x * d) * ratio - x * d;
     m_panY = (m_panY + y * d) * ratio - y * d;
     m_zoomIndex = zi;
+    touchKey(zoomKey());
     prune();
     emit viewChanged();
     update();
@@ -50,6 +58,7 @@ void TileCanvas::setView(double panX, double panY, int zoomIndex) {
     m_panX = panX;
     m_panY = panY;
     m_zoomIndex = qBound(kMinZoom, zoomIndex, kMaxZoom);
+    touchKey(zoomKey());
     prune();
     emit viewChanged();
     update();
@@ -62,12 +71,14 @@ void TileCanvas::setTile(int zoom, int x, int y, const uint8_t *rgba, uint8_t *o
     }
     QImage img(rgba, kTile, kTile, kTile * 4, QImage::Format_RGBA8888_Premultiplied, zara_release_tile, owner);
     m_tiles.insert({zoom, x, y}, img);
+    touchKey(zoom);
     notifyTilesChanged();
     update();
 }
 
 void TileCanvas::clearTiles() {
     m_tiles.clear();
+    m_keyOrder.clear();
     notifyTilesChanged();
     update();
 }
@@ -84,17 +95,42 @@ void TileCanvas::notifyTilesChanged() {
         Qt::QueuedConnection);
 }
 
-// Drop tiles that belong to another zoom/DPR or lie far outside the viewport.
+void TileCanvas::touchKey(int key) {
+    m_keyOrder.removeOne(key);
+    m_keyOrder.prepend(key);
+}
+
+// Keep the current level plus the most recent previous levels that actually have
+// tiles (same DPR only); drop everything else and tiles far outside the viewport.
 void TileCanvas::prune() {
     const int key = zoomKey();
     const double d = dpr();
-    const int x0 = qFloor(m_panX / kTile) - 2;
-    const int x1 = qFloor((m_panX + width() * d) / kTile) + 2;
-    const int y0 = qFloor(m_panY / kTile) - 2;
-    const int y1 = qFloor((m_panY + height() * d) / kTile) + 2;
+    const int curZi = m_zoomIndex;
+
+    QSet<int> keep{key};
+    QSet<int> haveTiles;
+    for (auto it = m_tiles.constBegin(); it != m_tiles.constEnd(); ++it) haveTiles.insert(it.key().zoom);
+    int fallbacks = 0;
+    for (int k : std::as_const(m_keyOrder)) {
+        if (k == key || !haveTiles.contains(k) || dprPartOf(k) != dprPartOf(key)) continue;
+        if (fallbacks++ < kFallbackLevels) keep.insert(k);
+    }
+    m_keyOrder.removeIf([&](int k) { return !keep.contains(k); });
+
+    const double margin = 2.0 * kTile;
+    const double vx0 = m_panX - margin, vx1 = m_panX + width() * d + margin;
+    const double vy0 = m_panY - margin, vy1 = m_panY + height() * d + margin;
     for (auto it = m_tiles.begin(); it != m_tiles.end();) {
         const TileId &t = it.key();
-        if (t.zoom != key || t.x < x0 || t.x > x1 || t.y < y0 || t.y > y1)
+        bool drop = !keep.contains(t.zoom);
+        if (!drop) {
+            // Tile extent in current-level device pixels.
+            const double r = levelScale(curZi) / levelScale(zoomIndexOf(t.zoom));
+            const double x0 = t.x * kTile * r, x1 = (t.x + 1) * kTile * r;
+            const double y0 = t.y * kTile * r, y1 = (t.y + 1) * kTile * r;
+            drop = x1 < vx0 || x0 > vx1 || y1 < vy0 || y0 > vy1;
+        }
+        if (drop)
             it = m_tiles.erase(it);
         else
             ++it;
@@ -111,6 +147,8 @@ void TileCanvas::itemChange(ItemChange change, const ItemChangeData &data) {
     QQuickItem::itemChange(change, data);
     if (change == ItemDevicePixelRatioHasChanged || change == ItemSceneChange) {
         m_tiles.clear();
+        m_keyOrder.clear();
+        touchKey(zoomKey());
         emit viewChanged();
         notifyTilesChanged();
         update();
@@ -120,6 +158,10 @@ void TileCanvas::itemChange(ItemChange change, const ItemChangeData &data) {
 QSGNode *TileCanvas::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
     if (!old) {
         m_root = new QSGNode;
+        m_fallbackGroup = new QSGNode;  // appended first, so painted first (underneath)
+        m_currentGroup = new QSGNode;
+        m_root->appendChildNode(m_fallbackGroup);
+        m_root->appendChildNode(m_currentGroup);
         m_nodes.clear();
     } else {
         m_root = old;
@@ -129,7 +171,7 @@ QSGNode *TileCanvas::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
     // Remove nodes whose tile is gone.
     for (auto it = m_nodes.begin(); it != m_nodes.end();) {
         if (!m_tiles.contains(it.key())) {
-            m_root->removeChildNode(it.value());
+            it.value()->parent()->removeChildNode(it.value());
             delete it.value();
             it = m_nodes.erase(it);
         } else {
@@ -137,8 +179,9 @@ QSGNode *TileCanvas::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
         }
     }
 
+    const int key = zoomKey();
     const double d = dpr();
-    const double sizeLogical = kTile / d;
+    const double curScale = levelScale(m_zoomIndex);
     for (auto it = m_tiles.constBegin(); it != m_tiles.constEnd(); ++it) {
         const TileId &id = it.key();
         QSGSimpleTextureNode *node = m_nodes.value(id, nullptr);
@@ -147,11 +190,24 @@ QSGNode *TileCanvas::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
             QSGTexture *tex = window()->createTextureFromImage(it.value(), QQuickWindow::TextureIsOpaque);
             node->setTexture(tex);
             node->setOwnsTexture(true);
-            node->setFiltering(QSGTexture::Nearest);
-            m_root->appendChildNode(node);
             m_nodes.insert(id, node);
         }
-        node->setRect(QRectF((id.x * kTile - m_panX) / d, (id.y * kTile - m_panY) / d, sizeLogical, sizeLogical));
+        // Current-level tiles go on top; older levels are scaled and drawn smoothed beneath.
+        const bool current = id.zoom == key;
+        QSGNode *group = current ? m_currentGroup : m_fallbackGroup;
+        if (node->parent() != group) {
+            if (node->parent()) node->parent()->removeChildNode(node);
+            group->appendChildNode(node);
+        }
+        node->setFiltering(current ? QSGTexture::Nearest : QSGTexture::Linear);
+
+        // Snap edges to whole device pixels so neighbouring scaled tiles never leave seams.
+        const double r = curScale / levelScale(zoomIndexOf(id.zoom));
+        const double l = qFloor(id.x * kTile * r - m_panX);
+        const double t = qFloor(id.y * kTile * r - m_panY);
+        const double rt = qFloor((id.x + 1) * kTile * r - m_panX);
+        const double b = qFloor((id.y + 1) * kTile * r - m_panY);
+        node->setRect(QRectF(l / d, t / d, (rt - l) / d, (b - t) / d));
     }
     return m_root;
 }

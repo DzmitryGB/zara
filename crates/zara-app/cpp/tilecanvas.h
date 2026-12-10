@@ -19,7 +19,9 @@ inline size_t qHash(const TileId &k, size_t seed = 0) noexcept {
     return qHashMulti(seed, k.zoom, k.x, k.y);
 }
 
-// Shows CPU-rendered tiles as scene-graph textures. Pan is in device pixels at the
+// Shows CPU-rendered tiles as scene-graph textures. While tiles for a new zoom level
+// are still rendering, tiles from the most recent previous levels are drawn scaled
+// underneath, so zooming shows a blurry image at once instead of blank space. Pan is in device pixels at the
 // current zoom; the item converts to logical pixels with the window's DPR.
 class TileCanvas : public QQuickItem {
     Q_OBJECT
@@ -62,6 +64,7 @@ protected:
 
 private:
     void prune();
+    void touchKey(int key);  // mark a zoom key as most recently used
     void notifyTilesChanged();  // coalesced: at most one signal per event-loop turn
 
     double m_panX = 0;
@@ -70,6 +73,9 @@ private:
     QHash<TileId, QImage> m_tiles;
     QHash<TileId, QSGSimpleTextureNode *> m_nodes;
     QSGNode *m_root = nullptr;
+    QSGNode *m_fallbackGroup = nullptr;  // previous zoom levels, drawn scaled, underneath
+    QSGNode *m_currentGroup = nullptr;   // tiles of the current zoom level
+    QList<int> m_keyOrder;               // zoom keys, most recently used first
     bool m_notifyPending = false;
 };
 
