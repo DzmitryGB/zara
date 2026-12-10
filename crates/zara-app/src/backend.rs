@@ -3,14 +3,17 @@
 
 use core::ffi::c_void;
 use core::pin::Pin;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
-use zara_doc::kurbo::Affine;
-use zara_doc::{build_scene, Command, Editor, Kind, Node, Paint, Stroke, Style, SubTree};
+use zara_doc::kurbo::{Affine, Point, Rect as KRect};
+use zara_doc::{
+    build_scene, scene_object, Command, Editor, Kind, Node, Paint, PressAction, Selection, Stroke,
+    Style, SubTree,
+};
 use zara_render::{
     Cancelled, Generation, Renderer, Scene, TileBuf, TileCache, TileKey, TilePool, TileRequest,
     Token, VelloCpuRenderer, TILE_SIZE,
@@ -35,6 +38,14 @@ pub mod qobject {
             owner: *mut u8,
         );
         unsafe fn zara_canvas_clear(canvas: *mut QObject);
+        unsafe fn zara_canvas_set_overlay_tile(
+            canvas: *mut QObject,
+            x: i32,
+            y: i32,
+            rgba: *const u8,
+            owner: *mut u8,
+        );
+        unsafe fn zara_canvas_clear_overlay(canvas: *mut QObject);
     }
 
     extern "RustQt" {
@@ -42,6 +53,13 @@ pub mod qobject {
         #[qml_element]
         #[qproperty(bool, busy)]
         #[qproperty(i32, object_count, cxx_name = "objectCount")]
+        #[qproperty(i32, selection_count, cxx_name = "selectionCount")]
+        #[qproperty(f64, sel_x, cxx_name = "selX")]
+        #[qproperty(f64, sel_y, cxx_name = "selY")]
+        #[qproperty(f64, sel_w, cxx_name = "selW")]
+        #[qproperty(f64, sel_h, cxx_name = "selH")]
+        #[qproperty(bool, can_undo, cxx_name = "canUndo")]
+        #[qproperty(bool, can_redo, cxx_name = "canRedo")]
         type Backend = super::BackendRust;
 
         #[qinvokable]
@@ -67,6 +85,43 @@ pub mod qobject {
         #[qinvokable]
         fn pump(self: Pin<&mut Backend>);
 
+        /// Mouse press at a world point. Returns 1 = drag moves the selection,
+        /// 2 = shift-click removed an object, 0 = drag draws a rubber band.
+        #[qinvokable]
+        fn press(self: Pin<&mut Backend>, x: f64, y: f64, tol: f64, shift: bool) -> i32;
+
+        #[qinvokable]
+        fn marquee(self: Pin<&mut Backend>, x0: f64, y0: f64, x1: f64, y1: f64, shift: bool);
+
+        #[qinvokable]
+        #[cxx_name = "selectAll"]
+        fn select_all(self: Pin<&mut Backend>);
+
+        #[qinvokable]
+        #[cxx_name = "clearSelection"]
+        fn clear_selection(self: Pin<&mut Backend>);
+
+        /// Start dragging the selection: renders it into the overlay layer and
+        /// re-renders the tiles underneath without it.
+        #[qinvokable]
+        #[cxx_name = "beginMove"]
+        fn begin_move(self: Pin<&mut Backend>);
+
+        /// Finish the drag, moving the selection by a world-space delta (one undo step).
+        #[qinvokable]
+        #[cxx_name = "commitMove"]
+        fn commit_move(self: Pin<&mut Backend>, dx: f64, dy: f64);
+
+        #[qinvokable]
+        #[cxx_name = "deleteSelection"]
+        fn delete_selection(self: Pin<&mut Backend>);
+
+        #[qinvokable]
+        fn undo(self: Pin<&mut Backend>);
+
+        #[qinvokable]
+        fn redo(self: Pin<&mut Backend>);
+
         #[qinvokable]
         #[cxx_name = "screenshotPath"]
         fn screenshot_path(self: &Backend) -> QString;
@@ -81,6 +136,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "screenshotZoom"]
         fn screenshot_zoom(self: &Backend) -> i32;
+
+        #[qinvokable]
+        #[cxx_name = "screenshotDrag"]
+        fn screenshot_drag(self: &Backend) -> bool;
     }
 
     impl cxx_qt::Threading for Backend {}
@@ -92,6 +151,7 @@ use qobject::QObject;
 /// Longest time the backend held the GUI thread, in nanoseconds (for the self-test).
 static MAX_UPDATE_VIEW_NS: AtomicU64 = AtomicU64::new(0);
 static MAX_PUMP_NS: AtomicU64 = AtomicU64::new(0);
+static MAX_SCENE_BUILD_NS: AtomicU64 = AtomicU64::new(0);
 static MAX_TILES_PER_PUMP: AtomicU64 = AtomicU64::new(0);
 
 const WORLD_W: f64 = 6000.0;
@@ -108,6 +168,23 @@ unsafe fn give_tile(canvas: *mut QObject, key: TileKey, tile: &Arc<TileBuf>) {
         qobject::zara_canvas_set_tile(
             canvas,
             key.zoom_level,
+            key.x,
+            key.y,
+            (*owner).rgba.as_ptr(),
+            owner as *mut u8,
+        )
+    };
+}
+
+/// Like [`give_tile`], for the drag overlay layer.
+///
+/// # Safety
+/// `canvas` must be a live `TileCanvas`.
+unsafe fn give_overlay_tile(canvas: *mut QObject, key: TileKey, tile: &Arc<TileBuf>) {
+    let owner = Arc::into_raw(tile.clone());
+    unsafe {
+        qobject::zara_canvas_set_overlay_tile(
+            canvas,
             key.x,
             key.y,
             (*owner).rgba.as_ptr(),
@@ -153,8 +230,28 @@ fn level_scale(zi: i32) -> f32 {
 pub struct BackendRust {
     busy: bool,
     object_count: i32,
+    selection_count: i32,
+    sel_x: f64,
+    sel_y: f64,
+    sel_w: f64,
+    sel_h: f64,
+    can_undo: bool,
+    can_redo: bool,
     canvas: *mut QObject,
+    editor: Option<Editor>,
+    selection: Selection,
+    /// The whole document as a render scene.
+    full_scene: Option<Arc<Scene>>,
+    /// Position of each object in `full_scene` (by id), for patching after an edit.
+    full_index: HashMap<u64, usize>,
+    /// Document size when `full_scene` was last rebuilt in full; a different size
+    /// means objects were added or removed and the scene must be rebuilt.
+    scene_doc_len: usize,
+    /// What background tiles render: the full scene, or the scene minus the selection while dragging.
     scene: Option<Arc<Scene>>,
+    /// The selection alone, rendered into the overlay layer while dragging.
+    overlay_scene: Option<Arc<Scene>>,
+    move_active: bool,
     pool: Option<TilePool>,
     gen: Generation,
     cache: TileCache,
@@ -163,6 +260,41 @@ pub struct BackendRust {
     inflight: HashSet<TileKey>,
     zoom_key: i32,
     view: View,
+}
+
+/// Overlay tiles share the tile pool but are keyed far away from real zoom keys.
+const OVERLAY_KEY_OFFSET: i32 = 1_000_000_000;
+
+fn is_overlay(key: &TileKey) -> bool {
+    key.zoom_level > OVERLAY_KEY_OFFSET / 2
+}
+
+/// World-space rectangle covered by a tile key (background or overlay).
+fn tile_world_rect(key: &TileKey) -> KRect {
+    let zk = if is_overlay(key) {
+        key.zoom_level - OVERLAY_KEY_OFFSET
+    } else {
+        key.zoom_level
+    };
+    let zi = (zk as f64 / 1000.0).round() as i32;
+    let dpr = (zk - zi * 1000) as f64 / 100.0;
+    let size = TILE_SIZE as f64 / (level_scale(zi) as f64 * dpr);
+    KRect::new(
+        key.x as f64 * size,
+        key.y as f64 * size,
+        (key.x + 1) as f64 * size,
+        (key.y + 1) as f64 * size,
+    )
+}
+
+/// What the QML side shows about the document; applied through the property setters.
+struct Snapshot {
+    objects: i32,
+    selected: i32,
+    bounds: Option<KRect>,
+    can_undo: bool,
+    can_redo: bool,
+    busy: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -180,8 +312,22 @@ impl Default for BackendRust {
         Self {
             busy: false,
             object_count: 0,
+            selection_count: 0,
+            sel_x: 0.0,
+            sel_y: 0.0,
+            sel_w: 0.0,
+            sel_h: 0.0,
+            can_undo: false,
+            can_redo: false,
             canvas: std::ptr::null_mut(),
+            editor: None,
+            selection: Selection::new(),
+            full_scene: None,
+            full_index: HashMap::new(),
+            scene_doc_len: 0,
             scene: None,
+            overlay_scene: None,
+            move_active: false,
             pool: None,
             gen: Generation::new(),
             cache: TileCache::new(256 * 1024 * 1024),
@@ -273,6 +419,211 @@ fn demo_document(n: usize) -> Editor {
     ed
 }
 
+impl BackendRust {
+    fn snapshot(&self) -> Snapshot {
+        let ed = self.editor.as_ref();
+        Snapshot {
+            objects: self
+                .full_scene
+                .as_ref()
+                .map_or(0, |s| s.objects.len() as i32),
+            selected: self.selection.len() as i32,
+            bounds: ed.and_then(|e| self.selection.bounds(&e.doc)),
+            can_undo: ed.is_some_and(|e| e.can_undo()),
+            can_redo: ed.is_some_and(|e| e.can_redo()),
+            busy: !self.inflight.is_empty(),
+        }
+    }
+
+    /// Rebuild the whole render scene from the document.
+    fn rebuild_scene(&mut self) {
+        let Some(ed) = &self.editor else { return };
+        let t0 = Instant::now();
+        let scene = build_scene(&ed.doc);
+        self.full_index = scene
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (o.id, i))
+            .collect();
+        self.scene_doc_len = ed.doc.len();
+        MAX_SCENE_BUILD_NS.fetch_max(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        self.set_full_scene(scene);
+    }
+
+    fn set_full_scene(&mut self, scene: Scene) {
+        let scene = Arc::new(scene);
+        self.full_scene = Some(scene.clone());
+        if !self.move_active {
+            self.scene = Some(scene);
+        }
+    }
+
+    /// Bring the render scene up to date after an edit. Edits that only change
+    /// existing objects (move, restyle) patch just the shapes inside the dirty
+    /// rectangle; adding or removing objects rebuilds everything.
+    fn update_scene(&mut self, dirty: Option<KRect>) {
+        let Some(ed) = &self.editor else { return };
+        let (Some(full), Some(dirty)) = (self.full_scene.clone(), dirty) else {
+            return self.rebuild_scene();
+        };
+        if ed.doc.len() != self.scene_doc_len {
+            return self.rebuild_scene();
+        }
+        let t0 = Instant::now();
+        let mut objects = full.objects.clone();
+        let list = Arc::make_mut(&mut objects); // copies pointers only, never geometry
+        for id in ed.doc.query_rect(dirty) {
+            if let (Some(&i), Some(o)) = (self.full_index.get(&id.0), scene_object(&ed.doc, id)) {
+                list[i] = Arc::new(o);
+            }
+        }
+        MAX_SCENE_BUILD_NS.fetch_max(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        self.set_full_scene(Scene {
+            objects,
+            hidden: Arc::default(),
+        });
+    }
+
+    /// Forget every cached or in-flight tile that touches `rect` (world space), so it
+    /// is rendered again from the current scene. The canvas keeps showing the old
+    /// image until the replacement arrives, so nothing flashes.
+    fn invalidate(&mut self, rect: KRect) {
+        let hits = |k: &TileKey| {
+            let t = tile_world_rect(k);
+            t.x0 < rect.x1 && rect.x0 < t.x1 && t.y0 < rect.y1 && rect.y0 < t.y1
+        };
+        self.cache.retain(|k| !hits(k));
+        self.delivered.retain(|k| !hits(k));
+        // Anything still rendering may carry the old content.
+        self.gen.bump();
+        self.inflight.clear();
+    }
+
+    /// Request (or redeliver from cache) every tile the current view needs.
+    fn request_tiles(&mut self) {
+        let View {
+            width,
+            height,
+            pan_x,
+            pan_y,
+            zoom_index,
+            dpr,
+        } = self.view;
+        let (Some(scene), Some(pool)) = (self.scene.clone(), self.pool.as_ref()) else {
+            return;
+        };
+        if width < 1.0 || height < 1.0 || self.canvas.is_null() {
+            return;
+        }
+        let zoom_key = zoom_index * 1000 + (dpr * 100.0).round() as i32;
+        if zoom_key != self.zoom_key {
+            // New zoom or DPR: everything in flight is stale, and the canvas dropped its tiles.
+            self.gen.bump();
+            self.zoom_key = zoom_key;
+            self.delivered.clear();
+            self.inflight.clear();
+        }
+        let scale = level_scale(zoom_index) * dpr as f32;
+        let ts = TILE_SIZE as f64;
+        let tx0 = (pan_x / ts).floor() as i32;
+        let tx1 = ((pan_x + width) / ts).floor() as i32;
+        let ty0 = (pan_y / ts).floor() as i32;
+        let ty1 = ((pan_y + height) / ts).floor() as i32;
+        // Forget bookkeeping for tiles the canvas pruned (outside the view +-2 tiles).
+        self.delivered
+            .retain(|k| k.x >= tx0 - 2 && k.x <= tx1 + 2 && k.y >= ty0 - 2 && k.y <= ty1 + 2);
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                let key = TileKey {
+                    zoom_level: zoom_key,
+                    x: tx,
+                    y: ty,
+                };
+                if self.delivered.contains(&key) || self.inflight.contains(&key) {
+                    continue;
+                }
+                if let Some(tile) = self.cache.get(&key) {
+                    unsafe { give_tile(self.canvas, key, &tile) };
+                    self.delivered.insert(key);
+                } else {
+                    pool.submit(
+                        scene.clone(),
+                        TileRequest::new(key, scale),
+                        self.gen.token(),
+                    );
+                    self.inflight.insert(key);
+                }
+            }
+        }
+    }
+
+    /// Render the selection into the overlay layer, for the tiles that cover it. The
+    /// range extends one view-size beyond the window so a drag can slide it into view.
+    fn request_overlay(&mut self, bounds: KRect) {
+        let View {
+            width,
+            height,
+            pan_x,
+            pan_y,
+            zoom_index,
+            dpr,
+        } = self.view;
+        let (Some(scene), Some(pool)) = (self.overlay_scene.clone(), self.pool.as_ref()) else {
+            return;
+        };
+        let scale = level_scale(zoom_index) * dpr as f32;
+        let ts = TILE_SIZE as f64;
+        let s = scale as f64;
+        let range = |lo: f64, hi: f64| ((lo / ts).floor() as i32, (hi / ts).floor() as i32);
+        let (sx0, sx1) = range(bounds.x0 * s, bounds.x1 * s);
+        let (sy0, sy1) = range(bounds.y0 * s, bounds.y1 * s);
+        let (vx0, vx1) = range(pan_x - width, pan_x + 2.0 * width);
+        let (vy0, vy1) = range(pan_y - height, pan_y + 2.0 * height);
+        let (x0, x1, y0, y1) = (sx0.max(vx0), sx1.min(vx1), sy0.max(vy0), sy1.min(vy1));
+        let zoom_key = zoom_index * 1000 + (dpr * 100.0).round() as i32;
+        let mut n = 0;
+        for ty in y0..=y1 {
+            for tx in x0..=x1 {
+                if n >= 600 {
+                    return;
+                }
+                n += 1;
+                let key = TileKey {
+                    zoom_level: zoom_key + OVERLAY_KEY_OFFSET,
+                    x: tx,
+                    y: ty,
+                };
+                pool.submit(
+                    scene.clone(),
+                    TileRequest::new(key, scale).as_layer(),
+                    self.gen.token(),
+                );
+                self.inflight.insert(key);
+            }
+        }
+    }
+
+    /// Leave drag mode: background tiles render the full scene again.
+    fn end_move(&mut self) {
+        self.move_active = false;
+        self.overlay_scene = None;
+        self.scene = self.full_scene.clone();
+    }
+
+    /// After an edit: new scene, re-render what changed, refresh the selection.
+    fn after_edit(&mut self, dirty: Option<KRect>) {
+        self.update_scene(dirty);
+        if let Some(d) = dirty {
+            self.invalidate(d);
+        }
+        if let Some(ed) = &self.editor {
+            self.selection.retain_existing(&ed.doc);
+        }
+        self.request_tiles();
+    }
+}
+
 impl qobject::Backend {
     /// # Safety
     /// `canvas` must be a live `TileCanvas` (or null) that outlives this backend's use of it.
@@ -315,30 +666,181 @@ impl qobject::Backend {
     }
 
     pub fn load_demo(mut self: Pin<&mut Self>, objects: i32) {
-        let ed = demo_document(objects.max(0) as usize);
-        let scene = Arc::new(build_scene(&ed.doc));
-        let count = scene.objects.len() as i32;
         {
             let this = self.as_mut().rust_mut().get_mut();
+            let ed = demo_document(objects.max(0) as usize);
+            this.editor = Some(ed);
+            this.selection.clear();
+            this.move_active = false;
+            this.overlay_scene = None;
+            this.rebuild_scene();
             this.gen.bump(); // abandon anything rendering for the old scene
-            this.scene = Some(scene);
             this.cache = TileCache::new(256 * 1024 * 1024);
             this.delivered.clear();
             this.inflight.clear();
             if !this.canvas.is_null() {
-                unsafe { qobject::zara_canvas_clear(this.canvas) };
+                unsafe {
+                    qobject::zara_canvas_clear(this.canvas);
+                    qobject::zara_canvas_clear_overlay(this.canvas);
+                }
+            }
+            this.request_tiles();
+        }
+        self.sync();
+    }
+
+    /// Push the backend state into the QML-visible properties.
+    fn sync(mut self: Pin<&mut Self>) {
+        let snap = self.snapshot();
+        self.as_mut().set_object_count(snap.objects);
+        self.as_mut().set_selection_count(snap.selected);
+        let (x, y, w, h) = snap.bounds.map_or((0.0, 0.0, 0.0, 0.0), |b| {
+            (b.x0, b.y0, b.width(), b.height())
+        });
+        self.as_mut().set_sel_x(x);
+        self.as_mut().set_sel_y(y);
+        self.as_mut().set_sel_w(w);
+        self.as_mut().set_sel_h(h);
+        self.as_mut().set_can_undo(snap.can_undo);
+        self.as_mut().set_can_redo(snap.can_redo);
+        self.as_mut().set_busy(snap.busy);
+    }
+
+    pub fn press(mut self: Pin<&mut Self>, x: f64, y: f64, tol: f64, shift: bool) -> i32 {
+        let this = self.as_mut().rust_mut().get_mut();
+        let Some(ed) = this.editor.as_ref() else {
+            return 0;
+        };
+        let action = this.selection.press(&ed.doc, Point::new(x, y), tol, shift);
+        self.as_mut().sync();
+        match action {
+            PressAction::Marquee => 0,
+            PressAction::Move => 1,
+            PressAction::Deselected => 2,
+        }
+    }
+
+    pub fn marquee(mut self: Pin<&mut Self>, x0: f64, y0: f64, x1: f64, y1: f64, shift: bool) {
+        let this = self.as_mut().rust_mut().get_mut();
+        let Some(ed) = this.editor.as_ref() else {
+            return;
+        };
+        let r = KRect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+        this.selection.select_rect(&ed.doc, r, shift);
+        self.sync();
+    }
+
+    pub fn select_all(mut self: Pin<&mut Self>) {
+        let this = self.as_mut().rust_mut().get_mut();
+        if let Some(ed) = this.editor.as_ref() {
+            this.selection.select_all(&ed.doc);
+        }
+        self.sync();
+    }
+
+    pub fn clear_selection(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().get_mut().selection.clear();
+        self.sync();
+    }
+
+    pub fn begin_move(mut self: Pin<&mut Self>) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            let (Some(ed), Some(full)) = (this.editor.as_ref(), this.full_scene.clone()) else {
+                return;
+            };
+            if this.selection.is_empty() || this.move_active {
+                return;
+            }
+            let Some(bounds) = this.selection.bounds(&ed.doc) else {
+                return;
+            };
+            let ids: HashSet<u64> = this
+                .selection
+                .shape_ids(&ed.doc)
+                .into_iter()
+                .map(|i| i.0)
+                .collect();
+            // Overlay = the selected objects, in paint order; background = everything but them.
+            let mut at: Vec<usize> = ids
+                .iter()
+                .filter_map(|i| this.full_index.get(i).copied())
+                .collect();
+            at.sort_unstable();
+            let moving: Vec<_> = at.iter().map(|&i| full.objects[i].clone()).collect();
+            this.overlay_scene = Some(Arc::new(Scene {
+                objects: Arc::new(moving),
+                hidden: Arc::default(),
+            }));
+            this.scene = Some(Arc::new(full.with_hidden(ids)));
+            this.move_active = true;
+            // Re-render the tiles under the selection without it, then draw it on its own layer.
+            this.invalidate(bounds.inflate(2.0, 2.0));
+            this.request_overlay(bounds.inflate(2.0, 2.0));
+            this.request_tiles();
+        }
+        self.sync();
+    }
+
+    pub fn commit_move(mut self: Pin<&mut Self>, dx: f64, dy: f64) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            if !this.move_active {
+                return;
+            }
+            let bounds = this
+                .editor
+                .as_ref()
+                .and_then(|e| this.selection.bounds(&e.doc));
+            this.end_move();
+            if dx.hypot(dy) < 1e-9 {
+                // Nothing moved: put the original tiles back.
+                if let Some(b) = bounds {
+                    this.after_edit(Some(b.inflate(2.0, 2.0)));
+                }
+            } else if let Some(ed) = this.editor.as_mut() {
+                let cmd = ed.doc.move_command(this.selection.ids(), dx, dy);
+                let dirty = ed.exec(cmd).ok().flatten();
+                this.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
             }
         }
-        self.as_mut().set_object_count(count);
-        let view = self.view;
-        self.update_view(
-            view.width,
-            view.height,
-            view.pan_x,
-            view.pan_y,
-            view.zoom_index,
-            view.dpr,
-        );
+        self.sync();
+    }
+
+    pub fn delete_selection(mut self: Pin<&mut Self>) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            if let Some(ed) = this.editor.as_mut() {
+                if !this.selection.is_empty() {
+                    let cmd = ed.doc.delete_command(this.selection.ids());
+                    let dirty = ed.exec(cmd).ok().flatten();
+                    this.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+                }
+            }
+        }
+        self.sync();
+    }
+
+    pub fn undo(mut self: Pin<&mut Self>) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            if let Some(ed) = this.editor.as_mut() {
+                let dirty = ed.undo().ok().flatten();
+                this.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+            }
+        }
+        self.sync();
+    }
+
+    pub fn redo(mut self: Pin<&mut Self>) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            if let Some(ed) = this.editor.as_mut() {
+                let dirty = ed.redo().ok().flatten();
+                this.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+            }
+        }
+        self.sync();
     }
 
     pub fn update_view(
@@ -351,7 +853,7 @@ impl qobject::Backend {
         dpr: f64,
     ) {
         let t0 = Instant::now();
-        let (zoom_key, busy) = {
+        let busy = {
             let this = self.as_mut().rust_mut().get_mut();
             this.view = View {
                 width,
@@ -361,55 +863,9 @@ impl qobject::Backend {
                 zoom_index,
                 dpr,
             };
-            let (Some(scene), Some(pool)) = (this.scene.clone(), this.pool.as_ref()) else {
-                return;
-            };
-            if width < 1.0 || height < 1.0 || this.canvas.is_null() {
-                return;
-            }
-            let zoom_key = zoom_index * 1000 + (dpr * 100.0).round() as i32;
-            if zoom_key != this.zoom_key {
-                // New zoom or DPR: everything in flight is stale, and the canvas dropped its tiles.
-                this.gen.bump();
-                this.zoom_key = zoom_key;
-                this.delivered.clear();
-                this.inflight.clear();
-            }
-            let scale = level_scale(zoom_index) * dpr as f32;
-            let ts = TILE_SIZE as f64;
-            let tx0 = (pan_x / ts).floor() as i32;
-            let tx1 = ((pan_x + width) / ts).floor() as i32;
-            let ty0 = (pan_y / ts).floor() as i32;
-            let ty1 = ((pan_y + height) / ts).floor() as i32;
-            // Forget bookkeeping for tiles the canvas pruned (outside the view +-2 tiles).
-            this.delivered
-                .retain(|k| k.x >= tx0 - 2 && k.x <= tx1 + 2 && k.y >= ty0 - 2 && k.y <= ty1 + 2);
-            for ty in ty0..=ty1 {
-                for tx in tx0..=tx1 {
-                    let key = TileKey {
-                        zoom_level: zoom_key,
-                        x: tx,
-                        y: ty,
-                    };
-                    if this.delivered.contains(&key) || this.inflight.contains(&key) {
-                        continue;
-                    }
-                    if let Some(tile) = this.cache.get(&key) {
-                        unsafe { give_tile(this.canvas, key, &tile) };
-                        this.delivered.insert(key);
-                    } else {
-                        pool.submit(
-                            scene.clone(),
-                            TileRequest::new(key, scale),
-                            this.gen.token(),
-                        );
-                        this.inflight.insert(key);
-                    }
-                }
-            }
-            (zoom_key, !this.inflight.is_empty())
+            this.request_tiles();
+            !this.inflight.is_empty()
         };
-        let _ = zoom_key;
         self.as_mut().set_busy(busy);
         MAX_UPDATE_VIEW_NS.fetch_max(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
@@ -428,6 +884,16 @@ impl qobject::Backend {
                 this.inflight.remove(&key);
                 let Ok(buf) = r.tile else { continue };
                 let buf = Arc::new(buf);
+                if is_overlay(&key) {
+                    // Overlay tiles are never cached; they only matter for the current drag.
+                    if this.move_active
+                        && key.zoom_level - OVERLAY_KEY_OFFSET == this.zoom_key
+                        && !this.canvas.is_null()
+                    {
+                        unsafe { give_overlay_tile(this.canvas, key, &buf) };
+                    }
+                    continue;
+                }
                 this.cache.insert(key, buf.clone());
                 if key.zoom_level == this.zoom_key && !this.canvas.is_null() {
                     unsafe { give_tile(this.canvas, key, &buf) };
@@ -449,6 +915,10 @@ impl qobject::Backend {
         )
     }
 
+    pub fn screenshot_drag(&self) -> bool {
+        std::env::var_os("ZARA_SHOT_DRAG").is_some()
+    }
+
     pub fn screenshot_zoom(&self) -> i32 {
         std::env::var("ZARA_SHOT_ZOOM")
             .ok()
@@ -464,10 +934,11 @@ impl qobject::Backend {
         let ms = |a: &AtomicU64| a.load(Ordering::Relaxed) as f64 / 1e6;
         QString::from(
             format!(
-                "backend GUI-thread max: updateView {:.2} ms, pump {:.2} ms ({} tiles/pump)",
+                "backend GUI-thread max: updateView {:.2} ms, pump {:.2} ms ({} tiles/pump), scene rebuild {:.2} ms",
                 ms(&MAX_UPDATE_VIEW_NS),
                 ms(&MAX_PUMP_NS),
-                MAX_TILES_PER_PUMP.load(Ordering::Relaxed)
+                MAX_TILES_PER_PUMP.load(Ordering::Relaxed),
+                ms(&MAX_SCENE_BUILD_NS)
             )
             .as_str(),
         )

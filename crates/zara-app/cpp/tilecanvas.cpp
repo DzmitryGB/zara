@@ -32,6 +32,32 @@ int TileCanvas::zoomKey() const {
     return m_zoomIndex * 1000 + qMin(qRound(dpr() * 100.0), 499);
 }
 
+double TileCanvas::scale() const { return levelScale(m_zoomIndex); }
+
+double TileCanvas::worldX(double x) const { return (m_panX / dpr() + x) / scale(); }
+double TileCanvas::worldY(double y) const { return (m_panY / dpr() + y) / scale(); }
+
+void TileCanvas::setOverlayOffset(double dx, double dy) {
+    m_overlayOffset = QPointF(dx * dpr(), dy * dpr());
+    update();
+}
+
+void TileCanvas::clearOverlay() {
+    const bool had = !m_overlayTiles.isEmpty();
+    m_overlayTiles.clear();
+    m_overlayOffset = QPointF();
+    update();
+    if (had) emit overlayChanged();
+}
+
+void TileCanvas::setOverlayTile(int x, int y, const uint8_t *rgba, uint8_t *owner) {
+    QImage img(rgba, kTile, kTile, kTile * 4, QImage::Format_RGBA8888_Premultiplied, zara_release_tile, owner);
+    const bool first = m_overlayTiles.isEmpty();
+    m_overlayTiles.insert(QPoint(x, y), Tile{img, ++m_verCounter});
+    update();
+    if (first) emit overlayChanged();
+}
+
 void TileCanvas::panBy(double dx, double dy) {
     m_panX -= dx * dpr();
     m_panY -= dy * dpr();
@@ -70,7 +96,7 @@ void TileCanvas::setTile(int zoom, int x, int y, const uint8_t *rgba, uint8_t *o
         return;
     }
     QImage img(rgba, kTile, kTile, kTile * 4, QImage::Format_RGBA8888_Premultiplied, zara_release_tile, owner);
-    m_tiles.insert({zoom, x, y}, img);
+    m_tiles.insert({zoom, x, y}, Tile{img, ++m_verCounter});
     touchKey(zoom);
     notifyTilesChanged();
     update();
@@ -147,6 +173,7 @@ void TileCanvas::itemChange(ItemChange change, const ItemChangeData &data) {
     QQuickItem::itemChange(change, data);
     if (change == ItemDevicePixelRatioHasChanged || change == ItemSceneChange) {
         m_tiles.clear();
+        m_overlayTiles.clear();
         m_keyOrder.clear();
         touchKey(zoomKey());
         emit viewChanged();
@@ -160,9 +187,14 @@ QSGNode *TileCanvas::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
         m_root = new QSGNode;
         m_fallbackGroup = new QSGNode;  // appended first, so painted first (underneath)
         m_currentGroup = new QSGNode;
+        m_overlayGroup = new QSGNode;  // topmost
         m_root->appendChildNode(m_fallbackGroup);
         m_root->appendChildNode(m_currentGroup);
+        m_root->appendChildNode(m_overlayGroup);
         m_nodes.clear();
+        m_nodeVer.clear();
+        m_overlayNodes.clear();
+        m_overlayNodeVer.clear();
     } else {
         m_root = old;
     }
@@ -173,6 +205,7 @@ QSGNode *TileCanvas::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
         if (!m_tiles.contains(it.key())) {
             it.value()->parent()->removeChildNode(it.value());
             delete it.value();
+            m_nodeVer.remove(it.key());
             it = m_nodes.erase(it);
         } else {
             ++it;
@@ -185,12 +218,22 @@ QSGNode *TileCanvas::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
     for (auto it = m_tiles.constBegin(); it != m_tiles.constEnd(); ++it) {
         const TileId &id = it.key();
         QSGSimpleTextureNode *node = m_nodes.value(id, nullptr);
-        if (!node) {
-            node = new QSGSimpleTextureNode;
-            QSGTexture *tex = window()->createTextureFromImage(it.value(), QQuickWindow::TextureIsOpaque);
-            node->setTexture(tex);
-            node->setOwnsTexture(true);
-            m_nodes.insert(id, node);
+        if (!node || m_nodeVer.value(id) != it.value().ver) {
+            QSGTexture *tex = window()->createTextureFromImage(it.value().img, QQuickWindow::TextureIsOpaque);
+            if (!node) {
+                node = new QSGSimpleTextureNode;
+                node->setOwnsTexture(true);
+                m_nodes.insert(id, node);
+            } else {
+                // A re-rendered tile replaced the image: swap the texture, free the old one.
+                QSGTexture *old = node->texture();
+                node->setOwnsTexture(false);
+                node->setTexture(tex);
+                delete old;
+                node->setOwnsTexture(true);
+            }
+            if (node->texture() != tex) node->setTexture(tex);
+            m_nodeVer.insert(id, it.value().ver);
         }
         // Current-level tiles go on top; older levels are scaled and drawn smoothed beneath.
         const bool current = id.zoom == key;
@@ -209,6 +252,45 @@ QSGNode *TileCanvas::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
         const double b = qFloor((id.y + 1) * kTile * r - m_panY);
         node->setRect(QRectF(l / d, t / d, (rt - l) / d, (b - t) / d));
     }
+
+    // Overlay: the layer being dragged, shifted by the current offset (whole device pixels).
+    for (auto it = m_overlayNodes.begin(); it != m_overlayNodes.end();) {
+        if (!m_overlayTiles.contains(it.key())) {
+            m_overlayGroup->removeChildNode(it.value());
+            delete it.value();
+            m_overlayNodeVer.remove(it.key());
+            it = m_overlayNodes.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    const double ox = qRound(m_overlayOffset.x());
+    const double oy = qRound(m_overlayOffset.y());
+    for (auto it = m_overlayTiles.constBegin(); it != m_overlayTiles.constEnd(); ++it) {
+        QSGSimpleTextureNode *node = m_overlayNodes.value(it.key(), nullptr);
+        if (!node || m_overlayNodeVer.value(it.key()) != it.value().ver) {
+            QSGTexture *tex = window()->createTextureFromImage(it.value().img);  // keeps its alpha
+            if (!node) {
+                node = new QSGSimpleTextureNode;
+                node->setOwnsTexture(true);
+                node->setFiltering(QSGTexture::Nearest);
+                node->setTexture(tex);  // before appending: the renderer reads it right away
+                m_overlayGroup->appendChildNode(node);
+                m_overlayNodes.insert(it.key(), node);
+            } else {
+                QSGTexture *old = node->texture();
+                node->setOwnsTexture(false);
+                node->setTexture(tex);
+                delete old;
+                node->setOwnsTexture(true);
+            }
+            if (node->texture() != tex) node->setTexture(tex);
+            m_overlayNodeVer.insert(it.key(), it.value().ver);
+        }
+        const double l = it.key().x() * kTile - m_panX + ox;
+        const double t = it.key().y() * kTile - m_panY + oy;
+        node->setRect(QRectF(l / d, t / d, kTile / d, kTile / d));
+    }
     return m_root;
 }
 
@@ -226,6 +308,17 @@ void zara_canvas_set_tile(QObject *canvas, int zoom, int x, int y, const uint8_t
 int zara_canvas_zoom_key(QObject *canvas) {
     auto *c = qobject_cast<TileCanvas *>(canvas);
     return c ? c->zoomKey() : 0;
+}
+
+void zara_canvas_set_overlay_tile(QObject *canvas, int x, int y, const uint8_t *rgba, uint8_t *owner) {
+    if (auto *c = qobject_cast<TileCanvas *>(canvas))
+        c->setOverlayTile(x, y, rgba, owner);
+    else
+        zara_release_tile(owner);
+}
+
+void zara_canvas_clear_overlay(QObject *canvas) {
+    if (auto *c = qobject_cast<TileCanvas *>(canvas)) c->clearOverlay();
 }
 
 void zara_canvas_clear(QObject *canvas) {

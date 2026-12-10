@@ -112,9 +112,34 @@ impl PathObj {
     }
 }
 
-#[derive(Default)]
+/// What to draw. Objects are shared by reference, so cloning a scene or patching a
+/// few objects copies pointers, never geometry.
+#[derive(Default, Clone)]
 pub struct Scene {
-    pub objects: Vec<PathObj>,
+    pub objects: Arc<Vec<Arc<PathObj>>>,
+    /// Ids of objects to skip (e.g. the selection while it is dragged as an overlay).
+    pub hidden: Arc<std::collections::HashSet<u64>>,
+}
+
+impl Scene {
+    pub fn new(objects: Vec<PathObj>) -> Self {
+        Self {
+            objects: Arc::new(objects.into_iter().map(Arc::new).collect()),
+            hidden: Arc::default(),
+        }
+    }
+
+    /// The same objects with `ids` hidden: O(1) in the number of objects.
+    pub fn with_hidden(&self, ids: std::collections::HashSet<u64>) -> Self {
+        Self {
+            objects: self.objects.clone(),
+            hidden: Arc::new(ids),
+        }
+    }
+
+    pub fn is_hidden(&self, id: u64) -> bool {
+        !self.hidden.is_empty() && self.hidden.contains(&id)
+    }
 }
 
 /// Tile address: integer tile coordinates at a given zoom level.
@@ -273,6 +298,9 @@ impl Renderer for ReferenceRenderer {
             if i % 256 == 0 && token.is_cancelled() {
                 return Err(Cancelled);
             }
+            if scene.is_hidden(obj.id) {
+                continue;
+            }
             let Some(color) = obj.primary_color() else {
                 continue;
             };
@@ -330,6 +358,13 @@ impl TileCache {
         }
     }
 
+    /// Keep only the tiles for which `keep` returns true.
+    pub fn retain(&mut self, mut keep: impl FnMut(&TileKey) -> bool) {
+        self.map.retain(|k, _| keep(k));
+        let map = &self.map;
+        self.order.retain(|k| map.contains_key(k));
+    }
+
     pub fn len(&self) -> usize {
         self.map.len()
     }
@@ -368,18 +403,16 @@ mod tests {
         let g = Generation::new();
         let t = g.token();
         g.bump();
-        let scene = Scene {
-            objects: vec![PathObj::rect(
-                1,
-                Rect {
-                    x0: 0.0,
-                    y0: 0.0,
-                    x1: 10.0,
-                    y1: 10.0,
-                },
-                [0, 0, 0, 255],
-            )],
-        };
+        let scene = Scene::new(vec![PathObj::rect(
+            1,
+            Rect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 10.0,
+                y1: 10.0,
+            },
+            [0, 0, 0, 255],
+        )]);
         let r = ReferenceRenderer.render_tile(&scene, &req(), &t, &mut TileBuf::new());
         assert_eq!(r, Err(Cancelled));
     }
@@ -387,24 +420,71 @@ mod tests {
     #[test]
     fn fills_bounds() {
         let g = Generation::new();
-        let scene = Scene {
-            objects: vec![PathObj::rect(
-                1,
-                Rect {
-                    x0: 0.0,
-                    y0: 0.0,
-                    x1: 2.0,
-                    y1: 2.0,
-                },
-                [1, 2, 3, 255],
-            )],
-        };
+        let scene = Scene::new(vec![PathObj::rect(
+            1,
+            Rect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 2.0,
+                y1: 2.0,
+            },
+            [1, 2, 3, 255],
+        )]);
         let mut buf = TileBuf::new();
         ReferenceRenderer
             .render_tile(&scene, &req(), &g.token(), &mut buf)
             .unwrap();
         assert_eq!(&buf.rgba[0..4], &[1, 2, 3, 255]);
         assert_eq!(&buf.rgba[8..12], &[255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn cache_retain_drops_tiles_and_keeps_eviction_order_consistent() {
+        let mut c = TileCache::new(TILE_BYTES * 3);
+        for x in 0..3 {
+            c.insert(
+                TileKey {
+                    zoom_level: 0,
+                    x,
+                    y: 0,
+                },
+                Arc::new(TileBuf::new()),
+            );
+        }
+        c.retain(|k| k.x != 1);
+        assert_eq!(c.len(), 2);
+        assert!(c
+            .get(&TileKey {
+                zoom_level: 0,
+                x: 1,
+                y: 0
+            })
+            .is_none());
+        // Filling past capacity must evict the oldest survivor, not choke on the removed key.
+        c.insert(
+            TileKey {
+                zoom_level: 0,
+                x: 3,
+                y: 0,
+            },
+            Arc::new(TileBuf::new()),
+        );
+        c.insert(
+            TileKey {
+                zoom_level: 0,
+                x: 4,
+                y: 0,
+            },
+            Arc::new(TileBuf::new()),
+        );
+        assert_eq!(c.len(), 3);
+        assert!(c
+            .get(&TileKey {
+                zoom_level: 0,
+                x: 0,
+                y: 0
+            })
+            .is_none());
     }
 
     #[test]
@@ -439,7 +519,7 @@ mod tests {
             Circle::new((50.0, 50.0), 40.0).to_path(0.1),
             [255, 0, 0, 255],
         );
-        let scene = Scene { objects: vec![obj] };
+        let scene = Scene::new(vec![obj]);
         let mut buf = TileBuf::new();
         VelloCpuRenderer::new()
             .render_tile(&scene, &req(), &g.token(), &mut buf)
@@ -455,18 +535,16 @@ mod tests {
         let g = Generation::new();
         let t = g.token();
         g.bump();
-        let scene = Scene {
-            objects: vec![PathObj::rect(
-                1,
-                Rect {
-                    x0: 0.0,
-                    y0: 0.0,
-                    x1: 10.0,
-                    y1: 10.0,
-                },
-                [0, 0, 0, 255],
-            )],
-        };
+        let scene = Scene::new(vec![PathObj::rect(
+            1,
+            Rect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 10.0,
+                y1: 10.0,
+            },
+            [0, 0, 0, 255],
+        )]);
         let r = VelloCpuRenderer::new().render_tile(&scene, &req(), &t, &mut TileBuf::new());
         assert_eq!(r, Err(Cancelled));
     }
@@ -474,18 +552,16 @@ mod tests {
     #[test]
     fn pool_renders_all_tiles() {
         let g = Generation::new();
-        let scene = Arc::new(Scene {
-            objects: vec![PathObj::rect(
-                1,
-                Rect {
-                    x0: 0.0,
-                    y0: 0.0,
-                    x1: 2.0,
-                    y1: 2.0,
-                },
-                [1, 2, 3, 255],
-            )],
-        });
+        let scene = Arc::new(Scene::new(vec![PathObj::rect(
+            1,
+            Rect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 2.0,
+                y1: 2.0,
+            },
+            [1, 2, 3, 255],
+        )]));
         let pool = TilePool::new(3, || Box::new(ReferenceRenderer));
         for x in 0..8 {
             let r = TileRequest::new(
@@ -525,18 +601,16 @@ mod tests {
     #[test]
     fn offset_layer_matches_across_backends() {
         let g = Generation::new();
-        let scene = Scene {
-            objects: vec![PathObj::rect(
-                1,
-                Rect {
-                    x0: 0.0,
-                    y0: 0.0,
-                    x1: 10.0,
-                    y1: 10.0,
-                },
-                [9, 8, 7, 255],
-            )],
-        };
+        let scene = Scene::new(vec![PathObj::rect(
+            1,
+            Rect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 10.0,
+                y1: 10.0,
+            },
+            [9, 8, 7, 255],
+        )]);
         let r = req().with_offset(20.0, 30.0).as_layer();
         let mut backends: Vec<Box<dyn Renderer>> = vec![
             Box::new(ReferenceRenderer),
@@ -570,7 +644,7 @@ mod tests {
 
     fn render(obj: PathObj, r: TileRequest) -> TileBuf {
         let g = Generation::new();
-        let scene = Scene { objects: vec![obj] };
+        let scene = Scene::new(vec![obj]);
         let mut buf = TileBuf::new();
         VelloCpuRenderer::new()
             .render_tile(&scene, &r, &g.token(), &mut buf)

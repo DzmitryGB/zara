@@ -1,6 +1,8 @@
 //! Synthetic scenes for benchmarks and the demo window.
 
 use crate::kurbo::{Ellipse, Shape};
+use std::sync::Arc;
+
 use crate::{PathObj, Rect, Scene};
 
 pub struct XorShift(u64);
@@ -70,14 +72,15 @@ pub fn region_scene(
             }
         })
         .collect();
-    Scene { objects }
+    Scene::new(objects)
 }
 
 /// Give every object a two-stop linear gradient fill (`gradient`) and/or a
 /// 1.5-unit outline (`outline`), to measure the cost of styling instead of flat colour.
 pub fn enrich(mut scene: Scene, gradient: bool, outline: bool) -> Scene {
     use crate::{Paint, Stop, StrokeSpec};
-    for o in &mut scene.objects {
+    for o in Arc::make_mut(&mut scene.objects).iter_mut() {
+        let o = Arc::make_mut(o);
         let Some(Paint::Solid(c)) = o.fill.clone() else {
             continue;
         };

@@ -171,7 +171,7 @@ impl Renderer for VelloCpuRenderer {
             if i % 256 == 0 && token.is_cancelled() {
                 return Err(Cancelled);
             }
-            if !obj.bounds.intersects(&query) {
+            if scene.is_hidden(obj.id) || !obj.bounds.intersects(&query) {
                 continue;
             }
             self.draw(obj, base);

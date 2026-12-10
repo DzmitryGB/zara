@@ -51,10 +51,29 @@ fn stroke(s: &Stroke) -> StrokeSpec {
     }
 }
 
-/// Flatten the visible document into a renderer scene, in paint order.
+/// The render object for one shape, or `None` if `id` is not a visible, painted shape.
 ///
 /// Shapes keep their local-space geometry and carry their world transform, so
 /// gradients and stroke widths scale with the object.
+pub fn scene_object(doc: &Document, id: ObjId) -> Option<PathObj> {
+    let n = doc.node(id)?;
+    if n.kind.is_container() || !doc.is_visible(id) {
+        return None;
+    }
+    if n.style.fill.is_none() && n.style.stroke.is_none() {
+        return None;
+    }
+    Some(PathObj::styled(
+        id.0,
+        doc.bounds_of(id)?,
+        Arc::new(n.kind.local_path()?),
+        doc.world_transform(id)?,
+        n.style.fill.as_ref().map(paint),
+        n.style.stroke.as_ref().map(stroke),
+    ))
+}
+
+/// Flatten the visible document into a renderer scene, in paint order.
 pub fn build_scene(doc: &Document) -> Scene {
     let mut objects = Vec::new();
     // Depth-first, children in order; hidden subtrees are skipped.
@@ -68,27 +87,8 @@ pub fn build_scene(doc: &Document) -> Scene {
             Kind::Layer { children } | Kind::Group { children } => {
                 stack.extend(children.iter().rev().copied());
             }
-            kind => {
-                if n.style.fill.is_none() && n.style.stroke.is_none() {
-                    continue;
-                }
-                let (Some(world), Some(path), Some(bounds)) = (
-                    doc.world_transform(id),
-                    kind.local_path(),
-                    doc.bounds_of(id),
-                ) else {
-                    continue;
-                };
-                objects.push(PathObj::styled(
-                    id.0,
-                    bounds,
-                    Arc::new(path),
-                    world,
-                    n.style.fill.as_ref().map(paint),
-                    n.style.stroke.as_ref().map(stroke),
-                ));
-            }
+            _ => objects.extend(scene_object(doc, id)),
         }
     }
-    Scene { objects }
+    Scene::new(objects)
 }

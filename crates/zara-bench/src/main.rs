@@ -142,7 +142,7 @@ fn main() {
             x1: f32::MIN,
             y1: f32::MIN,
         };
-        for o in &selection.objects {
+        for o in selection.objects.iter() {
             b = Rect {
                 x0: b.x0.min(o.bounds.x0),
                 y0: b.y0.min(o.bounds.y0),

@@ -12,7 +12,7 @@ pub use command::{Command, Editor, SubTree};
 pub use doc::{DocError, Document};
 pub use file::{FileError, FORMAT_VERSION};
 pub use model::{Cap, Dash, GradientStop, Join, Kind, Node, ObjId, Paint, Stroke, Style};
-pub use scene::build_scene;
+pub use scene::{build_scene, scene_object};
 pub use selection::{PressAction, Selection};
 
 pub use kurbo;
