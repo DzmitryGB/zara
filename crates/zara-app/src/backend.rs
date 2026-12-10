@@ -27,6 +27,8 @@ pub mod qobject {
     unsafe extern "C++" {
         include!("cxx-qt-lib/qstring.h");
         type QString = cxx_qt_lib::QString;
+        include!("cxx-qt-lib/qrectf.h");
+        type QRectF = cxx_qt_lib::QRectF;
     }
 
     unsafe extern "C++" {
@@ -205,6 +207,15 @@ pub mod qobject {
         #[cxx_name = "updateMove"]
         fn update_move(self: Pin<&mut Backend>, dx: f64, dy: f64, bypass: bool);
 
+        /// Move the selection by a world-space amount as one undo step (arrow keys).
+        #[qinvokable]
+        fn nudge(self: Pin<&mut Backend>, dx: f64, dy: f64);
+
+        /// World-space bounds of everything in the document (empty if there is nothing).
+        #[qinvokable]
+        #[cxx_name = "contentBounds"]
+        fn content_bounds(self: &Backend) -> QRectF;
+
         #[qinvokable]
         #[cxx_name = "clearGuides"]
         fn clear_guides(self: Pin<&mut Backend>);
@@ -242,7 +253,7 @@ pub mod qobject {
     impl cxx_qt::Threading for Backend {}
 }
 
-use cxx_qt_lib::QString;
+use cxx_qt_lib::{QRectF, QString};
 use qobject::QObject;
 
 /// Longest time the backend held the GUI thread, in nanoseconds (for the self-test).
@@ -1259,6 +1270,34 @@ impl qobject::Backend {
         }
         self.as_mut().clear_guides();
         self.sync();
+    }
+
+    pub fn nudge(mut self: Pin<&mut Self>, dx: f64, dy: f64) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            if this.move_active || this.selection.is_empty() {
+                return;
+            }
+            if let Some(ed) = this.editor.as_mut() {
+                let cmd = ed.doc.move_command(this.selection.ids(), dx, dy);
+                let dirty = ed.exec(cmd).ok().flatten();
+                this.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+            }
+        }
+        self.sync();
+    }
+
+    pub fn content_bounds(&self) -> QRectF {
+        let all = self.editor.as_ref().and_then(|ed| {
+            ed.doc
+                .roots()
+                .iter()
+                .filter_map(|l| ed.doc.subtree_bounds(*l))
+                .reduce(|a, b| a.union(b))
+        });
+        all.map_or(QRectF::default(), |b| {
+            QRectF::new(b.x0, b.y0, b.width(), b.height())
+        })
     }
 
     pub fn delete_selection(mut self: Pin<&mut Self>) {

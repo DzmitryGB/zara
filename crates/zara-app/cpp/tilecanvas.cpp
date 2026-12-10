@@ -1,6 +1,8 @@
 #include "tilecanvas.h"
 
 #include <QQuickWindow>
+#include <cmath>
+#include <limits>
 #include <QtMath>
 #include <qqml.h>
 
@@ -104,6 +106,26 @@ void TileCanvas::setView(double panX, double panY, int zoomIndex) {
     prune();
     emit viewChanged();
     update();
+}
+
+void TileCanvas::zoomToRect(double x0, double y0, double x1, double y1, double marginPx) {
+    const double availW = width() - 2 * marginPx;
+    const double availH = height() - 2 * marginPx;
+    const double ww = x1 - x0;
+    const double wh = y1 - y0;
+    if (availW <= 0 || availH <= 0 || (ww <= 0 && wh <= 0)) return;
+    // Pixels per world unit that fits the rectangle on both axes.
+    double fit = std::numeric_limits<double>::max();
+    if (ww > 0) fit = qMin(fit, availW / ww);
+    if (wh > 0) fit = qMin(fit, availH / wh);
+    // Largest step with levelScale(zi) <= fit (4 steps per octave).
+    const int zi = qBound(kMinZoom, int(qFloor(4.0 * std::log2(fit))), kMaxZoom);
+    const double s = levelScale(zi);
+    const double d = dpr();
+    const double cx = (x0 + x1) / 2;
+    const double cy = (y0 + y1) / 2;
+    // Pan is in device pixels: the world centre lands on the item centre.
+    setView((cx * s - width() / 2) * d, (cy * s - height() / 2) * d, zi);
 }
 
 void TileCanvas::setTile(int zoom, int x, int y, const uint8_t *rgba, uint8_t *owner) {

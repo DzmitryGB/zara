@@ -11,8 +11,21 @@ ApplicationWindow {
     title: "Zara"
     color: "#e0e0e0"
 
-    // The active tool: -1 select, 0 rectangle, 1 ellipse, 2 line.
+    // The active tool: -1 select, 0 rectangle, 1 ellipse, 2 line, 3 hand, 4 zoom.
     property int activeTool: -1
+    // Space held: the hand tool, whatever tool is active.
+    property bool spaceDown: false
+
+    // View commands.
+    function fitAll() {
+        var r = backend.contentBounds()
+        if (r.width > 0 || r.height > 0) canvas.zoomToRect(r.x, r.y, r.x + r.width, r.y + r.height, 40)
+    }
+    function zoomSelection() {
+        if (backend.selectionCount > 0)
+            canvas.zoomToRect(backend.selX, backend.selY, backend.selX + backend.selW, backend.selY + backend.selH, 40)
+    }
+    function actualSize() { canvas.zoomAt(-canvas.zoomIndex, canvas.width / 2, canvas.height / 2) }
 
     Backend {
         id: backend
@@ -60,8 +73,13 @@ ApplicationWindow {
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
             hoverEnabled: true
+            focus: true
+            readonly property int toolNow: root.spaceDown ? 3 : root.activeTool
+            Keys.onPressed: (e) => { if (e.key === Qt.Key_Space && !e.isAutoRepeat) { root.spaceDown = true; e.accepted = true } }
+            Keys.onReleased: (e) => { if (e.key === Qt.Key_Space && !e.isAutoRepeat) { root.spaceDown = false; e.accepted = true } }
             cursorShape: {
-                if (root.activeTool >= 0) return Qt.CrossCursor
+                if (toolNow === 3) return mode === 4 ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                if (toolNow >= 0) return Qt.CrossCursor
                 if (mode === 1 && dragging) return Qt.ClosedHandCursor
                 var h = mode === 2 ? handle : hoverHandle
                 switch (h) {
@@ -73,7 +91,7 @@ ApplicationWindow {
                 default: return Qt.ArrowCursor
                 }
             }
-            // -1 = idle, 0 = rubber band, 1 = move, 2 = scale or rotate handle, 3 = drawing a shape
+            // -1 = idle, 0 = rubber band, 1 = move, 2 = scale or rotate handle, 3 = drawing a shape, 4 = hand pan, 5 = zoom
             property int mode: -1
             property int handle: -1             // handle being dragged (0-7 scale, 8 rotate)
             property int hoverHandle: -1
@@ -126,7 +144,9 @@ ApplicationWindow {
                 touchBand = (m.modifiers & Qt.AltModifier) !== 0
                 shown = [1, 0, 0, 1, 0, 0]
                 forceActiveFocus()
-                if (root.activeTool >= 0) {          // a shape tool: the drag draws a new shape
+                if (toolNow === 3) { mode = 4; return }     // hand: drag pans
+                if (toolNow === 4) { mode = 5; return }     // zoom: click zooms, drag zooms to a box
+                if (toolNow >= 0) {                         // a shape tool: the drag draws a new shape
                     mode = 3
                     return
                 }
@@ -147,6 +167,12 @@ ApplicationWindow {
                     return
                 }
                 if (mode < 0) return
+                if (mode === 4) {
+                    canvas.panBy(m.x - curX, m.y - curY)
+                    curX = m.x
+                    curY = m.y
+                    return
+                }
                 curX = m.x
                 curY = m.y
                 touchBand = (m.modifiers & Qt.AltModifier) !== 0
@@ -155,6 +181,7 @@ ApplicationWindow {
                     dragging = true
                     if (mode === 1 || mode === 2) backend.beginMove()
                 }
+                if (mode === 5) return
                 if (mode === 3) {
                     // Shift: square, circle or 45 degree line. Alt: draw from the centre.
                     backend.updatePreview(root.activeTool,
@@ -186,6 +213,14 @@ ApplicationWindow {
                     // Keep the overlay at the drop position until the re-rendered tiles are in.
                     if (backend.busy) finishing = true
                     else canvas.clearOverlay()
+                } else if (mode === 5) {
+                    if (dragging) {
+                        canvas.zoomToRect(canvas.worldX(Math.min(startX, curX)), canvas.worldY(Math.min(startY, curY)),
+                                          canvas.worldX(Math.max(startX, curX)), canvas.worldY(Math.max(startY, curY)), 0)
+                    } else {
+                        // Click: zoom in one octave about the cursor; Alt zooms out.
+                        canvas.zoomAt((m.modifiers & Qt.AltModifier) ? -4 : 4, m.x, m.y)
+                    }
                 } else if (mode === 3 && dragging) {
                     backend.createShape(root.activeTool,
                                         canvas.worldX(startX), canvas.worldY(startY),
@@ -375,15 +410,15 @@ ApplicationWindow {
 
         // Rubber band.
         Rectangle {
-            visible: tool.mode === 0 && tool.dragging
+            visible: (tool.mode === 0 || tool.mode === 5) && tool.dragging
             x: Math.min(tool.startX, tool.curX)
             y: Math.min(tool.startY, tool.curY)
             width: Math.abs(tool.curX - tool.startX)
             height: Math.abs(tool.curY - tool.startY)
             // Blue: select what is fully inside. Green: Alt held, select what it touches.
-            color: tool.touchBand ? "#2000a050" : "#202979ff"
-            border.color: tool.touchBand ? "#00a050" : "#2979ff"
-            border.width: tool.touchBand ? 2 : 1
+            color: tool.mode === 0 && tool.touchBand ? "#2000a050" : "#202979ff"
+            border.color: tool.mode === 0 && tool.touchBand ? "#00a050" : "#2979ff"
+            border.width: tool.mode === 0 && tool.touchBand ? 2 : 1
         }
     }
 
@@ -397,7 +432,9 @@ ApplicationWindow {
                 { name: "Select", tool: -1, key: "V" },
                 { name: "Rectangle", tool: 0, key: "R" },
                 { name: "Ellipse", tool: 1, key: "E" },
-                { name: "Line", tool: 2, key: "L" }
+                { name: "Line", tool: 2, key: "L" },
+                { name: "Hand", tool: 3, key: "H" },
+                { name: "Zoom", tool: 4, key: "Z" }
             ]
             delegate: Button {
                 required property var modelData
@@ -431,6 +468,25 @@ ApplicationWindow {
     Shortcut { sequence: "R"; onActivated: root.activeTool = 0 }
     Shortcut { sequence: "E"; onActivated: root.activeTool = 1 }
     Shortcut { sequence: "L"; onActivated: root.activeTool = 2 }
+    Shortcut { sequence: "H"; onActivated: root.activeTool = 3 }
+    Shortcut { sequence: "Z"; onActivated: root.activeTool = 4 }
+
+    // View: zoom about the centre, fit everything, zoom to the selection, 100%.
+    Shortcut { sequences: [StandardKey.ZoomIn, "Ctrl+="]; onActivated: canvas.zoomAt(2, canvas.width / 2, canvas.height / 2) }
+    Shortcut { sequences: [StandardKey.ZoomOut]; onActivated: canvas.zoomAt(-2, canvas.width / 2, canvas.height / 2) }
+    Shortcut { sequence: "Ctrl+0"; onActivated: root.fitAll() }
+    Shortcut { sequence: "Ctrl+1"; onActivated: root.actualSize() }
+    Shortcut { sequence: "Ctrl+2"; onActivated: root.zoomSelection() }
+
+    // Nudge the selection: 1 world unit, 10 with Shift.
+    Shortcut { sequence: "Left"; enabled: !tool.dragging; onActivated: backend.nudge(-1, 0) }
+    Shortcut { sequence: "Right"; enabled: !tool.dragging; onActivated: backend.nudge(1, 0) }
+    Shortcut { sequence: "Up"; enabled: !tool.dragging; onActivated: backend.nudge(0, -1) }
+    Shortcut { sequence: "Down"; enabled: !tool.dragging; onActivated: backend.nudge(0, 1) }
+    Shortcut { sequence: "Shift+Left"; enabled: !tool.dragging; onActivated: backend.nudge(-10, 0) }
+    Shortcut { sequence: "Shift+Right"; enabled: !tool.dragging; onActivated: backend.nudge(10, 0) }
+    Shortcut { sequence: "Shift+Up"; enabled: !tool.dragging; onActivated: backend.nudge(0, -10) }
+    Shortcut { sequence: "Shift+Down"; enabled: !tool.dragging; onActivated: backend.nudge(0, 10) }
 
     Shortcut { sequences: [StandardKey.Delete, "Backspace"]; onActivated: backend.deleteSelection() }
     Shortcut { sequences: [StandardKey.Undo]; enabled: !tool.dragging; onActivated: backend.undo() }
@@ -488,6 +544,41 @@ ApplicationWindow {
                 save("", null)
             }
         }
+        // Zoom to the selection, then to everything, then 100%, checking what fits where.
+        function fitScript() {
+            function view() {
+                var s = canvas.scale, ox = canvas.panX / canvas.dpr, oy = canvas.panY / canvas.dpr
+                return "zoom=" + canvas.zoomIndex + " scale=" + s.toFixed(3)
+                    + " sel on screen x " + (backend.selX * s - ox).toFixed(1) + ".." + ((backend.selX + backend.selW) * s - ox).toFixed(1)
+                    + " of " + canvas.width + ", y " + (backend.selY * s - oy).toFixed(1) + ".." + ((backend.selY + backend.selH) * s - oy).toFixed(1)
+                    + " of " + canvas.height
+            }
+            if (!idle()) return
+            if (stage === 0) {
+                backend.marquee(canvas.worldX(canvas.width * 0.3), canvas.worldY(canvas.height * 0.3),
+                                canvas.worldX(canvas.width * 0.5), canvas.worldY(canvas.height * 0.5), false, false)
+                console.log("fitcheck start: " + view())
+                root.zoomSelection()
+                stage = 1
+            } else if (stage === 1) {
+                console.log("fitcheck zoom-to-selection: " + view())
+                stage = 2
+                save("selection", function() { root.fitAll() })
+            } else if (stage === 2) {
+                var r = backend.contentBounds()
+                var s2 = canvas.scale, ox2 = canvas.panX / canvas.dpr, oy2 = canvas.panY / canvas.dpr
+                console.log("fitcheck fit-all: content " + (r.x * s2 - ox2).toFixed(1) + ".." + ((r.x + r.width) * s2 - ox2).toFixed(1)
+                            + " of " + canvas.width + ", y " + (r.y * s2 - oy2).toFixed(1) + ".." + ((r.y + r.height) * s2 - oy2).toFixed(1)
+                            + " of " + canvas.height + " zoom=" + canvas.zoomIndex)
+                stage = 3
+                save("all", function() { root.actualSize() })
+            } else if (stage === 3) {
+                console.log("fitcheck 100%: zoom=" + canvas.zoomIndex + " scale=" + canvas.scale)
+                stage = 4
+                save("actual", null)
+            }
+        }
+
         // Drag a selection so it lands 1.5 px off a grid line and check it snaps onto it.
         function snapScript() {
             if (stage === 0) {
@@ -565,6 +656,7 @@ ApplicationWindow {
             var kind = backend.screenshotDrag()
             if (kind === "draw") { drawScript(); return }
             if (kind === "snap") { snapScript(); return }
+            if (kind === "fit") { fitScript(); return }
             var xform = kind === "scale" || kind === "rotate"
             if (stage === 0) {                       // wait for the first full render, then select
                 quiet = idle() ? quiet + 1 : 0

@@ -60,6 +60,10 @@ public:
     // Zoom by `step` levels (4 per octave) keeping the point (logical px) fixed.
     Q_INVOKABLE void zoomAt(int step, double xLogical, double yLogical);
     Q_INVOKABLE void setView(double panX, double panY, int zoomIndex);
+    // Zoom so the world rectangle fills the item (less `marginPx` logical pixels on each
+    // side), centred. Picks the largest zoom step that still fits, so the result can
+    // leave a little slack. A flat rectangle (zero width or height) fits by its other side.
+    Q_INVOKABLE void zoomToRect(double x0, double y0, double x1, double y1, double marginPx);
     // Screen (logical px, item coordinates) <-> world.
     Q_INVOKABLE double worldX(double xLogical) const;
     Q_INVOKABLE double worldY(double yLogical) const;
