@@ -68,18 +68,18 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0�
 
 - [ ] Bare test window via winit + wgpu (the UI toolkit doesn't affect render speed)
 - [ ] `Renderer` trait with vello\_cpu and Vello GPU backends, switchable at runtime
-- [ ] Tile cache, dirty regions, generation-based cancellable rendering on a worker pool
-- [ ] Benchmark harness: 5k–50k random paths, scripted pan/zoom/drag, frame-time report
+- [x] Tile cache, dirty regions, generation-based cancellable rendering on a worker pool
+- [x] Benchmark harness: 5k–50k random paths, scripted pan/zoom/drag, frame-time report
 
 **Accept when:** pan and zoom hold 60 fps at 1080p with 10k paths on the CPU backend on the reference laptop (i5-8250U), and the UI thread never blocks for more than 4 ms. **Gate:** if this fails after tuning, switch the default backend to tiny-skia or Skia before M1.
 
 ### M1 — Document core and Qt shell (5 weeks)
 
-- [ ] Scene graph: groups, layers, paths, parametric rectangles and ellipses, transforms
-- [ ] Styles: solid fill, linear and radial gradients, stroke width, joins, caps, dashes
-- [ ] Command-based undo and redo
-- [ ] R-tree hit testing and dirty-rectangle queries
-- [ ] Native file format v0, versioned, with save and load
+- [x] Scene graph: groups, layers, paths, parametric rectangles and ellipses, transforms
+- [x] Styles: solid fill, linear and radial gradients, stroke width, joins, caps, dashes
+- [x] Command-based undo and redo
+- [x] R-tree hit testing and dirty-rectangle queries
+- [x] Native file format v0, versioned, with save and load
 - [ ] Qt 6 Qt Quick shell via cxx-qt: main window, menus, and a canvas item showing CPU-rendered tiles
 - [ ] Build: Cargo with cxx-qt-build against a pinned Qt 6 LTS; CI for Linux and Windows
 
@@ -88,7 +88,7 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0�
 ### M2 — Tools and UI panels (5 weeks)
 
 - [ ] Collapsible QML side panels: layers, properties, colour picker; toolbar and menus
-- [ ] Selection: click, rubber-band, move, scale and rotate handles
+- [x] Selection: click, rubber-band, move, scale and rotate handles
 - [ ] Rectangle, ellipse and line tools
 - [ ] Snapping to grid and object bounds
 - [ ] Keyboard shortcuts and a hand/zoom tool
