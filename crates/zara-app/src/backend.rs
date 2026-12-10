@@ -418,6 +418,12 @@ pub mod qobject {
             selection_only: bool,
         ) -> QString;
 
+        /// Export the visible document as a one-page vector PDF. Returns an error message, or an
+        /// empty string on success. The document is unchanged.
+        #[qinvokable]
+        #[cxx_name = "exportPdf"]
+        fn export_pdf(self: Pin<&mut Backend>, path: &QString) -> QString;
+
         /// Export the visible document as SVG to `path`. Returns an error message, or an empty
         /// string on success. The document, its file name and its modified state are unchanged.
         #[qinvokable]
@@ -2054,6 +2060,36 @@ impl qobject::Backend {
                 let _ = std::fs::remove_file(&tmp);
                 QString::from(e)
             }
+        }
+    }
+
+    pub fn export_pdf(self: Pin<&mut Self>, path: &QString) -> QString {
+        let Some(ed) = self.editor.as_ref() else {
+            return QString::from("Nothing to export");
+        };
+        let p = String::from(path);
+        let title = std::path::Path::new(&p)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned());
+        let opts = zara_interop::PdfOptions {
+            title,
+            ..Default::default()
+        };
+        let pdf = match zara_interop::export_pdf(&ed.doc, &opts) {
+            Ok(b) => b,
+            Err(e) => return QString::from(e.to_string()),
+        };
+        // Beside the target, then renamed: a failure never leaves half a file behind.
+        let tmp = format!("{p}.tmp");
+        let result = std::fs::write(&tmp, pdf)
+            .and_then(|()| std::fs::rename(&tmp, &p))
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                e.to_string()
+            });
+        match result {
+            Ok(()) => QString::default(),
+            Err(e) => QString::from(e),
         }
     }
 

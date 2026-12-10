@@ -109,7 +109,7 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0â
 - [x] SVG export, clean and readable
 - [x] SVG import of a documented subset via usvg
 - [x] PNG export at any DPI through vello\_cpu
-- [ ] PDF export through krilla
+- [x] PDF export through krilla
 - [ ] Clipboard: internal copy/paste, plus SVG and PNG out to other apps
 
 **Accept when:** 50 sample SVGs (Inkscape, Figma, icon sets) import without visible differences within the subset, and exports open correctly in Inkscape, Firefox and PowerPoint (Insert â†’ Pictures).

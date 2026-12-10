@@ -198,6 +198,18 @@ ApplicationWindow {
         }
     }
     FileDialog {
+        id: pdfDialog
+        title: "Export as PDF"
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["PDF documents (*.pdf)", "All files (*)"]
+        onAccepted: {
+            var p = root.urlToPath(selectedFile)
+            if (!/\.[^\/]+$/.test(p)) p += ".pdf"
+            var err = backend.exportPdf(p)
+            if (err !== "") root.showError(err)
+        }
+    }
+    FileDialog {
         id: pngDialog
         title: "Export as PNG"
         fileMode: FileDialog.SaveFile
@@ -240,6 +252,7 @@ ApplicationWindow {
     Action { id: actSaveAs; text: "Save &As…"; shortcut: StandardKey.SaveAs; onTriggered: saveDialog.open() }
     Action { id: actImportSvg; text: "&Import SVG…"; shortcut: "Ctrl+I"; onTriggered: importSvgDialog.open() }
     Action { id: actExportPng; text: "Export as &PNG…"; shortcut: "Ctrl+Shift+P"; onTriggered: pngOptions.open() }
+    Action { id: actExportPdf; text: "Export as P&DF…"; shortcut: "Ctrl+Shift+D"; onTriggered: pdfDialog.open() }
     Action { id: actExportSvg; text: "Export as &SVG…"; shortcut: "Ctrl+Shift+E"; onTriggered: exportDialog.open() }
     Action { id: actQuit; text: "&Quit"; shortcut: StandardKey.Quit; onTriggered: root.close() }
 
@@ -302,6 +315,7 @@ ApplicationWindow {
             MenuSeparator {}
             MenuItem { action: actImportSvg }
             MenuItem { action: actExportPng }
+            MenuItem { action: actExportPdf }
             MenuItem { action: actExportSvg }
             MenuSeparator {}
             MenuItem { action: actQuit }
@@ -1335,6 +1349,32 @@ ApplicationWindow {
             }
         }
 
+        // PDF export: a styled shape and an empty document, a bad path, state untouched.
+        function pdfScript() {
+            if (!idle()) return
+            function X(f) { return canvas.worldX(canvas.width * f) }
+            function Y(f) { return canvas.worldY(canvas.height * f) }
+            if (stage === 0) {
+                backend.newDocument()
+                console.log("pdfcheck empty document: '" + backend.exportPdf(backend.screenshotPath().replace(/\.png$/, "") + "-empty.pdf") + "'")
+                backend.createShape(0, X(0.1), Y(0.2), X(0.4), Y(0.6), 0)
+                backend.createShape(1, X(0.5), Y(0.3), X(0.9), Y(0.8), 0)
+                stage = 1
+            } else if (stage === 1) {
+                var base = backend.screenshotPath().replace(/\.png$/, "")
+                var modified = backend.modified, file = backend.filePath
+                console.log("pdfcheck export: '" + backend.exportPdf(base + ".pdf") + "'")
+                console.log("pdfcheck bad path: '" + backend.exportPdf("/nonexistent-dir/x.pdf") + "'")
+                console.log("pdfcheck state: modified " + modified + " -> " + backend.modified
+                            + ", file '" + file + "' -> '" + backend.filePath + "'")
+                backend.undo(); backend.undo()
+                stage = 2
+            } else if (stage === 2) {
+                stage = 3
+                save("end", null)
+            }
+        }
+
         // Path commands: convert shapes to paths, join, reverse and break, each undone.
         function pathsScript() {
             if (!idle()) return
@@ -1780,6 +1820,7 @@ ApplicationWindow {
             if (kind === "paths") { pathsScript(); return }
             if (kind === "svg") { svgScript(); return }
             if (kind === "png") { pngScript(); return }
+            if (kind === "pdf") { pdfScript(); return }
             if (kind === "pinch") { pinchScript(); return }
             if (kind === "import") { importScript(); return }
             var xform = kind === "scale" || kind === "rotate"
