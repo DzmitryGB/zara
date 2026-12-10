@@ -73,6 +73,8 @@ pub mod qobject {
         #[qproperty(f64, pv_y0, cxx_name = "pvY0")]
         #[qproperty(f64, pv_x1, cxx_name = "pvX1")]
         #[qproperty(f64, pv_y1, cxx_name = "pvY1")]
+        #[qproperty(QString, file_path, cxx_name = "filePath")]
+        #[qproperty(bool, modified)]
         #[qproperty(bool, snap_grid, cxx_name = "snapGrid")]
         #[qproperty(bool, snap_objects, cxx_name = "snapObjects")]
         #[qproperty(f64, grid_step, cxx_name = "gridStep")]
@@ -216,6 +218,21 @@ pub mod qobject {
         #[cxx_name = "contentBounds"]
         fn content_bounds(self: &Backend) -> QRectF;
 
+        /// Start an empty document.
+        #[qinvokable]
+        #[cxx_name = "newDocument"]
+        fn new_document(self: Pin<&mut Backend>);
+
+        /// Open a document file. Returns an error message, or an empty string on success.
+        #[qinvokable]
+        #[cxx_name = "openFile"]
+        fn open_file(self: Pin<&mut Backend>, path: &QString) -> QString;
+
+        /// Save the document to `path`. Returns an error message, or an empty string on success.
+        #[qinvokable]
+        #[cxx_name = "saveFile"]
+        fn save_file(self: Pin<&mut Backend>, path: &QString) -> QString;
+
         #[qinvokable]
         #[cxx_name = "clearGuides"]
         fn clear_guides(self: Pin<&mut Backend>);
@@ -347,6 +364,10 @@ pub struct BackendRust {
     pv_y0: f64,
     pv_x1: f64,
     pv_y1: f64,
+    file_path: QString,
+    modified: bool,
+    /// `Editor::state_id` when the document was last opened or saved.
+    saved_state: u64,
     snap_grid: bool,
     snap_objects: bool,
     grid_step: f64,
@@ -437,6 +458,7 @@ struct Snapshot {
     bounds: Option<KRect>,
     can_undo: bool,
     can_redo: bool,
+    modified: bool,
     busy: bool,
 }
 
@@ -464,6 +486,9 @@ impl Default for BackendRust {
             pv_y0: 0.0,
             pv_x1: 0.0,
             pv_y1: 0.0,
+            file_path: QString::default(),
+            modified: false,
+            saved_state: 0,
             snap_grid: false,
             snap_objects: true,
             grid_step: 10.0,
@@ -595,6 +620,7 @@ impl BackendRust {
             bounds: ed.and_then(|e| self.selection.bounds(&e.doc)),
             can_undo: ed.is_some_and(|e| e.can_undo()),
             can_redo: ed.is_some_and(|e| e.can_redo()),
+            modified: ed.is_some_and(|e| e.state_id() != self.saved_state),
             busy: !self.inflight.is_empty(),
         }
     }
@@ -665,6 +691,28 @@ impl BackendRust {
             Point::new(b.x + sb.dx, b.y + sb.dy),
             sb,
         )
+    }
+
+    /// Make `ed` the open document, dropping everything rendered for the old one.
+    fn install_editor(&mut self, ed: Editor) {
+        self.saved_state = ed.state_id();
+        self.editor = Some(ed);
+        self.selection.clear();
+        self.move_active = false;
+        self.move_box = None;
+        self.overlay_scene = None;
+        self.rebuild_scene();
+        self.gen.bump(); // abandon anything rendering for the old scene
+        self.cache = TileCache::new(256 * 1024 * 1024);
+        self.delivered.clear();
+        self.inflight.clear();
+        if !self.canvas.is_null() {
+            unsafe {
+                qobject::zara_canvas_clear(self.canvas);
+                qobject::zara_canvas_clear_overlay(self.canvas);
+            }
+        }
+        self.request_tiles();
     }
 
     /// Rebuild the whole render scene from the document.
@@ -927,27 +975,71 @@ impl qobject::Backend {
     }
 
     pub fn load_demo(mut self: Pin<&mut Self>, objects: i32) {
-        {
-            let this = self.as_mut().rust_mut().get_mut();
-            let ed = demo_document(objects.max(0) as usize);
-            this.editor = Some(ed);
-            this.selection.clear();
-            this.move_active = false;
-            this.overlay_scene = None;
-            this.rebuild_scene();
-            this.gen.bump(); // abandon anything rendering for the old scene
-            this.cache = TileCache::new(256 * 1024 * 1024);
-            this.delivered.clear();
-            this.inflight.clear();
-            if !this.canvas.is_null() {
-                unsafe {
-                    qobject::zara_canvas_clear(this.canvas);
-                    qobject::zara_canvas_clear_overlay(this.canvas);
-                }
-            }
-            this.request_tiles();
-        }
+        let ed = demo_document(objects.max(0) as usize);
+        self.as_mut().rust_mut().get_mut().install_editor(ed);
         self.sync();
+    }
+
+    pub fn new_document(mut self: Pin<&mut Self>) {
+        self.as_mut()
+            .rust_mut()
+            .get_mut()
+            .install_editor(Editor::new());
+        self.as_mut().set_file_path(QString::default());
+        self.sync();
+    }
+
+    pub fn open_file(mut self: Pin<&mut Self>, path: &QString) -> QString {
+        let p = String::from(path);
+        let loaded = std::fs::File::open(&p)
+            .map_err(zara_doc::FileError::Io)
+            .and_then(|f| zara_doc::Document::load(std::io::BufReader::new(f)));
+        match loaded {
+            Ok(doc) => {
+                self.as_mut()
+                    .rust_mut()
+                    .get_mut()
+                    .install_editor(Editor::from_document(doc));
+                self.as_mut().set_file_path(path.clone());
+                self.sync();
+                QString::default()
+            }
+            Err(e) => QString::from(format!("Could not open {p}: {e}").as_str()),
+        }
+    }
+
+    pub fn save_file(mut self: Pin<&mut Self>, path: &QString) -> QString {
+        let p = String::from(path);
+        let Some(ed) = self.editor.as_ref() else {
+            return QString::from("Nothing to save");
+        };
+        // Write beside the target and rename, so a failure never leaves a half-written file.
+        let tmp = format!("{p}.tmp");
+        let result = (|| -> Result<(), String> {
+            let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+            let mut w = std::io::BufWriter::new(f);
+            ed.doc.save(&mut w).map_err(|e| e.to_string())?;
+            std::io::Write::flush(&mut w).map_err(|e| e.to_string())?;
+            w.into_inner()
+                .map_err(|e| e.to_string())?
+                .sync_all()
+                .map_err(|e| e.to_string())?;
+            std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+        })();
+        match result {
+            Ok(()) => {
+                let state = ed.state_id();
+                let this = self.as_mut().rust_mut().get_mut();
+                this.saved_state = state;
+                self.as_mut().set_file_path(path.clone());
+                self.sync();
+                QString::default()
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                QString::from(format!("Could not save {p}: {e}").as_str())
+            }
+        }
     }
 
     /// Push the backend state into the QML-visible properties.
@@ -964,6 +1056,7 @@ impl qobject::Backend {
         self.as_mut().set_sel_h(h);
         self.as_mut().set_can_undo(snap.can_undo);
         self.as_mut().set_can_redo(snap.can_redo);
+        self.as_mut().set_modified(snap.modified);
         self.as_mut().set_busy(snap.busy);
     }
 

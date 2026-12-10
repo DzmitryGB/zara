@@ -269,8 +269,12 @@ impl Document {
 /// A document plus its undo/redo history.
 pub struct Editor {
     pub doc: Document,
-    undo: Vec<Command>,
-    redo: Vec<Command>,
+    /// Each entry carries the serial of the edit it belongs to, which follows it through
+    /// undo and redo (see `state_id`).
+    undo: Vec<(Command, u64)>,
+    redo: Vec<(Command, u64)>,
+    /// Serial given to the next edit; never reused.
+    next_serial: u64,
 }
 
 impl Editor {
@@ -289,6 +293,7 @@ impl Editor {
             doc,
             undo: vec![],
             redo: vec![],
+            next_serial: 1,
         }
     }
 
@@ -297,15 +302,26 @@ impl Editor {
             doc,
             undo: vec![],
             redo: vec![],
+            next_serial: 1,
         }
     }
 
     /// Run a command as one undo step. Returns the dirty rectangle.
     pub fn exec(&mut self, cmd: Command) -> Result<Option<Rect>, DocError> {
         let (inverse, dirty) = self.doc.apply(cmd)?;
-        self.undo.push(inverse);
+        self.undo.push((inverse, self.next_serial));
+        self.next_serial += 1;
         self.redo.clear();
         Ok(dirty)
+    }
+
+    /// Identifies the document's current content among the states of this history:
+    /// the serial of the latest edit still applied (0 before any). It is equal after
+    /// undoing and redoing back to the same point, and different after undoing and then
+    /// making a new edit, even if the history is the same length. Use it to tell whether
+    /// a document changed since it was saved.
+    pub fn state_id(&self) -> u64 {
+        self.undo.last().map_or(0, |(_, serial)| *serial)
     }
 
     pub fn can_undo(&self) -> bool {
@@ -317,20 +333,20 @@ impl Editor {
     }
 
     pub fn undo(&mut self) -> Result<Option<Rect>, DocError> {
-        let Some(cmd) = self.undo.pop() else {
+        let Some((cmd, serial)) = self.undo.pop() else {
             return Ok(None);
         };
         let (inverse, dirty) = self.doc.apply(cmd)?;
-        self.redo.push(inverse);
+        self.redo.push((inverse, serial));
         Ok(dirty)
     }
 
     pub fn redo(&mut self) -> Result<Option<Rect>, DocError> {
-        let Some(cmd) = self.redo.pop() else {
+        let Some((cmd, serial)) = self.redo.pop() else {
             return Ok(None);
         };
         let (inverse, dirty) = self.doc.apply(cmd)?;
-        self.undo.push(inverse);
+        self.undo.push((inverse, serial));
         Ok(dirty)
     }
 

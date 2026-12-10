@@ -605,3 +605,67 @@ fn document_styles_render_to_pixels() {
     );
     assert_eq!(px(30, 110), [255, 255, 255, 255], "outside");
 }
+
+fn add_square(ed: &mut Editor, layer: ObjId, x: f64) -> ObjId {
+    let id = ed.doc.alloc_id();
+    let node = Node::new(
+        id,
+        Kind::Rect {
+            w: 10.0,
+            h: 10.0,
+            radius: 0.0,
+        },
+    )
+    .with_transform(Affine::translate((x, 0.0)));
+    let index = ed.doc.node(layer).unwrap().kind.children().len();
+    ed.exec(Command::Add {
+        parent: Some(layer),
+        index,
+        subtree: SubTree::single(node),
+    })
+    .unwrap();
+    id
+}
+
+#[test]
+fn state_id_tells_whether_content_returned_to_a_saved_point() {
+    let mut ed = Editor::new();
+    let layer = ed.doc.roots()[0];
+    let saved = ed.state_id();
+    let a = add_square(&mut ed, layer, 0.0);
+    assert_ne!(ed.state_id(), saved, "an edit changes the state");
+    let after_edit = ed.state_id();
+    ed.undo().unwrap();
+    assert_eq!(ed.state_id(), saved, "undo back to the saved point");
+    ed.redo().unwrap();
+    assert_eq!(
+        ed.state_id(),
+        after_edit,
+        "redo returns to the edited state"
+    );
+    // Undo, then a different edit: same depth, but not the same document.
+    ed.undo().unwrap();
+    let _b = add_square(&mut ed, layer, 50.0);
+    assert_eq!(ed.undo_depth(), 1);
+    assert_ne!(
+        ed.state_id(),
+        after_edit,
+        "a new branch is a different state"
+    );
+    assert!(
+        ed.doc.node(a).is_none(),
+        "the first rectangle is gone on this branch"
+    );
+}
+
+#[test]
+fn editor_from_a_loaded_document_starts_with_empty_history() {
+    let mut ed = Editor::new();
+    let layer = ed.doc.roots()[0];
+    add_square(&mut ed, layer, 0.0);
+    let mut bytes = Vec::new();
+    ed.doc.save(&mut bytes).unwrap();
+    let loaded = Editor::from_document(Document::load(&bytes[..]).unwrap());
+    assert!(!loaded.can_undo() && !loaded.can_redo());
+    assert_eq!(loaded.doc.snapshot(), ed.doc.snapshot());
+}

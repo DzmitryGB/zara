@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Shapes
 import com.zara.app
 
@@ -8,7 +9,8 @@ ApplicationWindow {
     width: 1280
     height: 800
     visible: true
-    title: "Zara"
+    title: (backend.filePath !== "" ? String(backend.filePath).split("/").pop() : "Untitled")
+           + (backend.modified ? " *" : "") + " — Zara"
     color: "#e0e0e0"
 
     // The active tool: -1 select, 0 rectangle, 1 ellipse, 2 line, 3 hand, 4 zoom.
@@ -29,6 +31,143 @@ ApplicationWindow {
 
     Backend {
         id: backend
+    }
+
+    // ---- File handling -------------------------------------------------------------
+    property var pendingAction: null        // what to do once unsaved changes are dealt with
+    property bool closeConfirmed: false
+    property string errorText: ""
+
+    function urlToPath(url) { return decodeURIComponent(String(url).replace(/^file:\/\//, "")) }
+    function showError(msg) { errorText = msg; errorDialog.open() }
+    // Save to the current file. Returns false if there was none (the Save As dialog opens) or it failed.
+    function save() {
+        if (backend.filePath === "") { saveDialog.open(); return false }
+        var err = backend.saveFile(backend.filePath)
+        if (err !== "") { showError(err); return false }
+        return true
+    }
+    // Run `action` now, or after the user has saved or discarded unsaved changes.
+    function confirmDiscard(action) {
+        if (!backend.modified) { action(); return }
+        pendingAction = action
+        discardDialog.open()
+    }
+    function saveThen(action) {
+        if (backend.filePath !== "") { if (save()) action() }
+        else { saveDialog.after = action; saveDialog.open() }
+    }
+    function openPath(path) {
+        var err = backend.openFile(path)
+        if (err !== "") showError(err)
+        else fitAll()
+    }
+    onClosing: (close) => {
+        if (backend.modified && !closeConfirmed) {
+            close.accepted = false
+            confirmDiscard(function() { closeConfirmed = true; root.close() })
+        }
+    }
+
+    FileDialog {
+        id: openDialog
+        title: "Open"
+        fileMode: FileDialog.OpenFile
+        nameFilters: ["Zara documents (*.zara)", "All files (*)"]
+        onAccepted: root.openPath(root.urlToPath(selectedFile))
+    }
+    FileDialog {
+        id: saveDialog
+        title: "Save As"
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["Zara documents (*.zara)", "All files (*)"]
+        property var after: null
+        onAccepted: {
+            var p = root.urlToPath(selectedFile)
+            if (!/\.[^\/]+$/.test(p)) p += ".zara"
+            var err = backend.saveFile(p)
+            if (err !== "") { root.showError(err); after = null; return }
+            if (after) { var a = after; after = null; a() }
+        }
+        onRejected: after = null
+    }
+    Dialog {
+        id: discardDialog
+        title: "Unsaved changes"
+        modal: true
+        anchors.centerIn: parent
+        standardButtons: Dialog.Save | Dialog.Discard | Dialog.Cancel
+        Label { text: "The document has unsaved changes." }
+        onAccepted: { var a = root.pendingAction; root.pendingAction = null; root.saveThen(a) }
+        onDiscarded: { var a = root.pendingAction; root.pendingAction = null; close(); if (a) a() }
+        onRejected: root.pendingAction = null
+    }
+    Dialog {
+        id: errorDialog
+        title: "Zara"
+        modal: true
+        anchors.centerIn: parent
+        standardButtons: Dialog.Ok
+        Label { text: root.errorText; wrapMode: Text.Wrap; width: 360 }
+    }
+
+    // ---- Actions (menus, toolbar buttons and shortcuts share these) ---------------
+    Action { id: actNew; text: "&New"; shortcut: StandardKey.New; onTriggered: root.confirmDiscard(function() { backend.newDocument() }) }
+    Action { id: actOpen; text: "&Open…"; shortcut: StandardKey.Open; onTriggered: root.confirmDiscard(function() { openDialog.open() }) }
+    Action { id: actSave; text: "&Save"; shortcut: StandardKey.Save; onTriggered: root.save() }
+    Action { id: actSaveAs; text: "Save &As…"; shortcut: StandardKey.SaveAs; onTriggered: saveDialog.open() }
+    Action { id: actQuit; text: "&Quit"; shortcut: StandardKey.Quit; onTriggered: root.close() }
+
+    Action { id: actUndo; text: "&Undo"; shortcut: StandardKey.Undo; enabled: backend.canUndo && !tool.dragging; onTriggered: backend.undo() }
+    Action { id: actRedo; text: "&Redo"; shortcut: StandardKey.Redo; enabled: backend.canRedo && !tool.dragging; onTriggered: backend.redo() }
+    Action { id: actDelete; text: "&Delete"; shortcut: StandardKey.Delete; enabled: backend.selectionCount > 0; onTriggered: backend.deleteSelection() }
+    Action { id: actSelectAll; text: "Select &All"; shortcut: StandardKey.SelectAll; onTriggered: backend.selectAll() }
+    Action { id: actSelectNone; text: "Select &None"; onTriggered: backend.clearSelection() }
+
+    Action { id: actZoomIn; text: "Zoom &In"; shortcut: StandardKey.ZoomIn; onTriggered: canvas.zoomAt(2, canvas.width / 2, canvas.height / 2) }
+    Action { id: actZoomOut; text: "Zoom &Out"; shortcut: StandardKey.ZoomOut; onTriggered: canvas.zoomAt(-2, canvas.width / 2, canvas.height / 2) }
+    Action { id: actFit; text: "&Fit All"; shortcut: "Ctrl+0"; onTriggered: root.fitAll() }
+    Action { id: actActual; text: "&Actual Size"; shortcut: "Ctrl+1"; onTriggered: root.actualSize() }
+    Action { id: actZoomSel; text: "Zoom to &Selection"; shortcut: "Ctrl+2"; enabled: backend.selectionCount > 0; onTriggered: root.zoomSelection() }
+    Action { id: actGrid; text: "Snap to &Grid"; shortcut: "G"; checkable: true; checked: backend.snapGrid; onTriggered: backend.snapGrid = checked }
+    Action { id: actObjSnap; text: "Snap to &Objects"; shortcut: "S"; checkable: true; checked: backend.snapObjects; onTriggered: backend.snapObjects = checked }
+
+    // Extra key bindings for actions above.
+    Shortcut { sequences: ["Backspace"]; enabled: backend.selectionCount > 0; onActivated: backend.deleteSelection() }
+    Shortcut { sequences: ["Ctrl+Y"]; enabled: backend.canRedo && !tool.dragging; onActivated: backend.redo() }
+    Shortcut { sequences: ["Ctrl+="]; onActivated: actZoomIn.trigger() }
+
+    menuBar: MenuBar {
+        Menu {
+            title: "&File"
+            MenuItem { action: actNew }
+            MenuItem { action: actOpen }
+            MenuSeparator {}
+            MenuItem { action: actSave }
+            MenuItem { action: actSaveAs }
+            MenuSeparator {}
+            MenuItem { action: actQuit }
+        }
+        Menu {
+            title: "&Edit"
+            MenuItem { action: actUndo }
+            MenuItem { action: actRedo }
+            MenuSeparator {}
+            MenuItem { action: actDelete }
+            MenuItem { action: actSelectAll }
+            MenuItem { action: actSelectNone }
+        }
+        Menu {
+            title: "&View"
+            MenuItem { action: actZoomIn }
+            MenuItem { action: actZoomOut }
+            MenuItem { action: actFit }
+            MenuItem { action: actActual }
+            MenuItem { action: actZoomSel }
+            MenuSeparator {}
+            MenuItem { action: actGrid }
+            MenuItem { action: actObjSnap }
+        }
     }
 
     TileCanvas {
@@ -449,21 +588,9 @@ ApplicationWindow {
         anchors { right: parent.right; top: parent.top; margins: 8 }
         spacing: 4
         z: 10
-        Button {
-            text: "Grid snap (G)"
-            checkable: true
-            checked: backend.snapGrid
-            onClicked: backend.snapGrid = checked
-        }
-        Button {
-            text: "Object snap (S)"
-            checkable: true
-            checked: backend.snapObjects
-            onClicked: backend.snapObjects = checked
-        }
+        Button { action: actGrid; text: "Grid snap (G)" }
+        Button { action: actObjSnap; text: "Object snap (S)" }
     }
-    Shortcut { sequence: "G"; onActivated: backend.snapGrid = !backend.snapGrid }
-    Shortcut { sequence: "S"; onActivated: backend.snapObjects = !backend.snapObjects }
     Shortcut { sequence: "V"; onActivated: root.activeTool = -1 }
     Shortcut { sequence: "R"; onActivated: root.activeTool = 0 }
     Shortcut { sequence: "E"; onActivated: root.activeTool = 1 }
@@ -472,11 +599,6 @@ ApplicationWindow {
     Shortcut { sequence: "Z"; onActivated: root.activeTool = 4 }
 
     // View: zoom about the centre, fit everything, zoom to the selection, 100%.
-    Shortcut { sequences: [StandardKey.ZoomIn, "Ctrl+="]; onActivated: canvas.zoomAt(2, canvas.width / 2, canvas.height / 2) }
-    Shortcut { sequences: [StandardKey.ZoomOut]; onActivated: canvas.zoomAt(-2, canvas.width / 2, canvas.height / 2) }
-    Shortcut { sequence: "Ctrl+0"; onActivated: root.fitAll() }
-    Shortcut { sequence: "Ctrl+1"; onActivated: root.actualSize() }
-    Shortcut { sequence: "Ctrl+2"; onActivated: root.zoomSelection() }
 
     // Nudge the selection: 1 world unit, 10 with Shift.
     Shortcut { sequence: "Left"; enabled: !tool.dragging; onActivated: backend.nudge(-1, 0) }
@@ -488,10 +610,6 @@ ApplicationWindow {
     Shortcut { sequence: "Shift+Up"; enabled: !tool.dragging; onActivated: backend.nudge(0, -10) }
     Shortcut { sequence: "Shift+Down"; enabled: !tool.dragging; onActivated: backend.nudge(0, 10) }
 
-    Shortcut { sequences: [StandardKey.Delete, "Backspace"]; onActivated: backend.deleteSelection() }
-    Shortcut { sequences: [StandardKey.Undo]; enabled: !tool.dragging; onActivated: backend.undo() }
-    Shortcut { sequences: [StandardKey.Redo, "Ctrl+Y"]; enabled: !tool.dragging; onActivated: backend.redo() }
-    Shortcut { sequences: [StandardKey.SelectAll]; onActivated: backend.selectAll() }
     Shortcut { sequences: ["Escape"]; onActivated: { if (root.activeTool >= 0) root.activeTool = -1; else backend.clearSelection() } }
 
     Label {
@@ -544,6 +662,44 @@ ApplicationWindow {
                 save("", null)
             }
         }
+        // Save, edit, undo, new, reopen: the file round trip and the modified flag.
+        function fileScript() {
+            if (!idle()) return
+            var path = "target/file-test.zara"
+            if (stage === 0) {
+                stage = 1
+                save("before", null, true)
+            } else if (stage === 1) {
+                console.log("filecheck start: objects=" + backend.objectCount + " modified=" + backend.modified)
+                var err = backend.saveFile(path)
+                console.log("filecheck saved: err='" + err + "' modified=" + backend.modified + " filePath=" + backend.filePath)
+                backend.createShape(0, canvas.worldX(100), canvas.worldY(100), canvas.worldX(200), canvas.worldY(200), 0)
+                console.log("filecheck after edit: objects=" + backend.objectCount + " modified=" + backend.modified)
+                backend.undo()
+                console.log("filecheck after undo back to the saved point: modified=" + backend.modified)
+                backend.createShape(0, canvas.worldX(100), canvas.worldY(100), canvas.worldX(200), canvas.worldY(200), 0)
+                backend.undo()
+                backend.createShape(1, canvas.worldX(300), canvas.worldY(300), canvas.worldX(400), canvas.worldY(400), 0)
+                backend.undo()
+                console.log("filecheck after edit+undo+different edit+undo: modified=" + backend.modified)
+                stage = 2
+            } else if (stage === 2) {
+                backend.newDocument()
+                console.log("filecheck new: objects=" + backend.objectCount + " modified=" + backend.modified + " filePath='" + backend.filePath + "'")
+                stage = 3
+            } else if (stage === 3) {
+                console.log("filecheck open missing: '" + backend.openFile("target/nope.zara") + "'")
+                console.log("filecheck open non-zara: '" + backend.openFile("Cargo.toml") + "'")
+                console.log("filecheck still empty after failed opens: objects=" + backend.objectCount)
+                var e2 = backend.openFile(path)
+                console.log("filecheck reopened: err='" + e2 + "' objects=" + backend.objectCount + " modified=" + backend.modified)
+                stage = 4
+            } else if (stage === 4) {
+                stage = 5
+                save("after", null)
+            }
+        }
+
         // Zoom to the selection, then to everything, then 100%, checking what fits where.
         function fitScript() {
             function view() {
@@ -657,6 +813,7 @@ ApplicationWindow {
             if (kind === "draw") { drawScript(); return }
             if (kind === "snap") { snapScript(); return }
             if (kind === "fit") { fitScript(); return }
+            if (kind === "file") { fileScript(); return }
             var xform = kind === "scale" || kind === "rotate"
             if (stage === 0) {                       // wait for the first full render, then select
                 quiet = idle() ? quiet + 1 : 0
