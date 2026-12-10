@@ -163,6 +163,27 @@ impl Document {
         self.index = RTree::bulk_load(entries);
     }
 
+    /// `id` and all its descendants, parents before children.
+    pub fn subtree_ids(&self, id: ObjId) -> Vec<ObjId> {
+        let mut out = Vec::new();
+        let mut stack = vec![id];
+        while let Some(cur) = stack.pop() {
+            if let Some(n) = self.nodes.get(&cur) {
+                out.push(cur);
+                stack.extend(n.kind.children().iter().rev().copied());
+            }
+        }
+        out
+    }
+
+    /// Union of the world bounds of every shape in the subtree (`None` if it has none).
+    pub fn subtree_bounds(&self, id: ObjId) -> Option<Rect> {
+        self.subtree_ids(id)
+            .into_iter()
+            .filter_map(|i| self.bounds.get(&i).copied())
+            .reduce(|a, b| a.union(b))
+    }
+
     /// Shapes whose bounds intersect `r`, in no particular order.
     pub fn query_rect(&self, r: Rect) -> Vec<ObjId> {
         let env = AABB::from_corners([r.x0, r.y0], [r.x1, r.y1]);

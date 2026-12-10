@@ -1,0 +1,184 @@
+//! Selection: which objects are selected, how clicks and rubber bands change it,
+//! and the undoable edits (move, delete) applied to it.
+//!
+//! The selection holds *selectable* nodes: the outermost non-layer ancestor of
+//! whatever was clicked, so clicking a shape inside a group selects the group.
+
+use std::collections::HashSet;
+
+use kurbo::{Affine, Point, Rect};
+
+use crate::{Command, Document, ObjId};
+
+/// What a mouse press means for the tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PressAction {
+    /// The press landed on a selected object: dragging moves the selection.
+    Move,
+    /// Shift-click removed an object from the selection.
+    Deselected,
+    /// The press landed on empty space: dragging draws a rubber band.
+    Marquee,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Selection {
+    ids: Vec<ObjId>,
+}
+
+impl Selection {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn ids(&self) -> &[ObjId] {
+        &self.ids
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    pub fn contains(&self, id: ObjId) -> bool {
+        self.ids.contains(&id)
+    }
+
+    pub fn clear(&mut self) {
+        self.ids.clear();
+    }
+
+    fn add(&mut self, id: ObjId) {
+        if !self.contains(id) {
+            self.ids.push(id);
+        }
+    }
+
+    /// Union of the selected objects' bounds in world space.
+    pub fn bounds(&self, doc: &Document) -> Option<Rect> {
+        self.ids
+            .iter()
+            .filter_map(|id| doc.subtree_bounds(*id))
+            .reduce(|a, b| a.union(b))
+    }
+
+    /// Every shape under the selection (what the renderer must draw as the moving layer).
+    pub fn shape_ids(&self, doc: &Document) -> HashSet<ObjId> {
+        self.ids
+            .iter()
+            .flat_map(|id| doc.subtree_ids(*id))
+            .collect()
+    }
+
+    /// Drop ids that no longer exist (after undo, delete, ...).
+    pub fn retain_existing(&mut self, doc: &Document) {
+        self.ids.retain(|id| doc.node(*id).is_some());
+    }
+
+    /// Handle a mouse press at world point `p`. `tol` is the pick tolerance in
+    /// world units; `additive` is the shift key.
+    pub fn press(&mut self, doc: &Document, p: Point, tol: f64, additive: bool) -> PressAction {
+        match doc.hit_test(p, tol).map(|h| doc.selectable_ancestor(h)) {
+            Some(id) if self.contains(id) => {
+                if additive {
+                    self.ids.retain(|s| *s != id);
+                    PressAction::Deselected
+                } else {
+                    PressAction::Move
+                }
+            }
+            Some(id) => {
+                if !additive {
+                    self.ids.clear();
+                }
+                self.add(id);
+                PressAction::Move
+            }
+            None => {
+                if !additive {
+                    self.ids.clear();
+                }
+                PressAction::Marquee
+            }
+        }
+    }
+
+    /// Rubber band: select every visible object that lies entirely inside `r`.
+    pub fn select_rect(&mut self, doc: &Document, r: Rect, additive: bool) {
+        if !additive {
+            self.ids.clear();
+        }
+        let mut seen = HashSet::new();
+        // Walk candidates in document order so the selection order is stable.
+        let mut found: Vec<ObjId> = Vec::new();
+        for shape in doc.query_rect(r) {
+            if !doc.is_visible(shape) {
+                continue;
+            }
+            let anc = doc.selectable_ancestor(shape);
+            if !seen.insert(anc) {
+                continue;
+            }
+            let inside = doc
+                .subtree_bounds(anc)
+                .is_some_and(|b| b.x0 >= r.x0 && b.y0 >= r.y0 && b.x1 <= r.x1 && b.y1 <= r.y1);
+            if inside {
+                found.push(anc);
+            }
+        }
+        found.sort();
+        for id in found {
+            self.add(id);
+        }
+    }
+
+    /// Select every visible top-level object on every layer.
+    pub fn select_all(&mut self, doc: &Document) {
+        self.ids.clear();
+        for layer in doc.roots() {
+            if let Some(n) = doc.node(*layer) {
+                for c in n.kind.children() {
+                    if doc.is_visible(*c) {
+                        self.ids.push(*c);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Document {
+    /// One undoable step that translates `ids` by (`dx`, `dy`) in world space.
+    ///
+    /// Each object's transform is relative to its parent, so the world-space
+    /// delta is converted through the parent's transform.
+    pub fn move_command(&self, ids: &[ObjId], dx: f64, dy: f64) -> Command {
+        let shift = Affine::translate((dx, dy));
+        let cmds = ids
+            .iter()
+            .filter_map(|id| {
+                let n = self.node(*id)?;
+                let parent_world = n
+                    .parent
+                    .and_then(|p| self.world_transform(p))
+                    .unwrap_or(Affine::IDENTITY);
+                let transform = parent_world.inverse() * shift * parent_world * n.transform;
+                Some(Command::SetTransform { id: *id, transform })
+            })
+            .collect();
+        Command::Batch(cmds)
+    }
+
+    /// One undoable step that removes `ids` (and everything under them).
+    pub fn delete_command(&self, ids: &[ObjId]) -> Command {
+        Command::Batch(
+            ids.iter()
+                .filter(|id| self.node(**id).is_some())
+                .map(|id| Command::Remove { id: *id })
+                .collect(),
+        )
+    }
+}
