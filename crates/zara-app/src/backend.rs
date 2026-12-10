@@ -11,6 +11,7 @@ use std::time::Instant;
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use zara_doc::handles::{self, DragOpts, Handle};
 use zara_doc::kurbo::{Affine, Point, Rect as KRect};
+use zara_doc::tools::{self, ShapeOpts, ShapeTool};
 use zara_doc::{
     build_scene, scene_object, Command, Editor, Kind, Node, Paint, PressAction, RectMode,
     Selection, Stroke, Style, SubTree,
@@ -65,6 +66,10 @@ pub mod qobject {
         #[qproperty(f64, xf_d, cxx_name = "xfD")]
         #[qproperty(f64, xf_e, cxx_name = "xfE")]
         #[qproperty(f64, xf_f, cxx_name = "xfF")]
+        #[qproperty(f64, pv_x0, cxx_name = "pvX0")]
+        #[qproperty(f64, pv_y0, cxx_name = "pvY0")]
+        #[qproperty(f64, pv_x1, cxx_name = "pvX1")]
+        #[qproperty(f64, pv_y1, cxx_name = "pvY1")]
         #[qproperty(bool, can_undo, cxx_name = "canUndo")]
         #[qproperty(bool, can_redo, cxx_name = "canRedo")]
         type Backend = super::BackendRust;
@@ -153,6 +158,36 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "commitTransform"]
         fn commit_transform(self: Pin<&mut Backend>);
+
+        /// Shape tool preview: where a drag of `tool` (0 rectangle, 1 ellipse, 2 line)
+        /// from one world point to another would land, published as `pvX0`..`pvY1`
+        /// (the box for closed shapes, the end points for a line). `flags` as for
+        /// `updateTransform`.
+        #[qinvokable]
+        #[cxx_name = "updatePreview"]
+        fn update_preview(
+            self: Pin<&mut Backend>,
+            tool: i32,
+            x0: f64,
+            y0: f64,
+            x1: f64,
+            y1: f64,
+            flags: i32,
+        );
+
+        /// Create the shape that dragging `tool` from one world point to another
+        /// describes, on the active layer, and select it. One undo step.
+        #[qinvokable]
+        #[cxx_name = "createShape"]
+        fn create_shape(
+            self: Pin<&mut Backend>,
+            tool: i32,
+            x0: f64,
+            y0: f64,
+            x1: f64,
+            y1: f64,
+            flags: i32,
+        );
 
         #[qinvokable]
         #[cxx_name = "deleteSelection"]
@@ -277,6 +312,10 @@ pub struct BackendRust {
     sel_y: f64,
     sel_w: f64,
     sel_h: f64,
+    pv_x0: f64,
+    pv_y0: f64,
+    pv_x1: f64,
+    pv_y1: f64,
     can_undo: bool,
     can_redo: bool,
     xf_a: f64,
@@ -373,6 +412,10 @@ impl Default for BackendRust {
             sel_y: 0.0,
             sel_w: 0.0,
             sel_h: 0.0,
+            pv_x0: 0.0,
+            pv_y0: 0.0,
+            pv_x1: 0.0,
+            pv_y1: 0.0,
             can_undo: false,
             can_redo: false,
             xf_a: 1.0,
@@ -521,6 +564,35 @@ impl BackendRust {
         if !self.move_active {
             self.scene = Some(scene);
         }
+    }
+
+    /// A new object was added on top of the last layer: append it to the render scene
+    /// instead of rebuilding everything. Returns false if the scene needs a rebuild.
+    fn append_to_scene(&mut self, id: zara_doc::ObjId) -> bool {
+        let (Some(ed), Some(full)) = (&self.editor, self.full_scene.clone()) else {
+            return false;
+        };
+        let on_top_layer = ed.doc.roots().last().is_some_and(|l| {
+            ed.doc
+                .node(*l)
+                .is_some_and(|n| n.kind.children().last() == Some(&id))
+        }) && ed.doc.node(id).and_then(|n| n.parent)
+            == ed.doc.roots().last().copied();
+        if !on_top_layer || ed.doc.len() != self.scene_doc_len + 1 {
+            return false;
+        }
+        let mut objects = full.objects.clone();
+        let list = Arc::make_mut(&mut objects);
+        if let Some(o) = scene_object(&ed.doc, id) {
+            self.full_index.insert(o.id, list.len());
+            list.push(Arc::new(o));
+        }
+        self.scene_doc_len = ed.doc.len();
+        self.set_full_scene(Scene {
+            objects,
+            hidden: Arc::default(),
+        });
+        true
     }
 
     /// Bring the render scene up to date after an edit. Edits that only change
@@ -951,6 +1023,80 @@ impl qobject::Backend {
             );
         }
         self.publish_transform();
+    }
+
+    pub fn update_preview(
+        mut self: Pin<&mut Self>,
+        tool: i32,
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+        flags: i32,
+    ) {
+        let Some(tool) = ShapeTool::from_index(tool) else {
+            return;
+        };
+        let opts = ShapeOpts {
+            constrain: flags & FLAG_CONSTRAIN != 0,
+            from_center: flags & FLAG_FROM_CENTER != 0,
+        };
+        let (a, b) = (Point::new(x0, y0), Point::new(x1, y1));
+        let (p, q) = if tool == ShapeTool::Line {
+            tools::drag_line(a, b, opts)
+        } else {
+            let r = tools::drag_rect(a, b, opts);
+            (Point::new(r.x0, r.y0), Point::new(r.x1, r.y1))
+        };
+        self.as_mut().set_pv_x0(p.x);
+        self.as_mut().set_pv_y0(p.y);
+        self.as_mut().set_pv_x1(q.x);
+        self.as_mut().set_pv_y1(q.y);
+    }
+
+    pub fn create_shape(
+        mut self: Pin<&mut Self>,
+        tool: i32,
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+        flags: i32,
+    ) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            let Some(tool) = ShapeTool::from_index(tool) else {
+                return;
+            };
+            let opts = ShapeOpts {
+                constrain: flags & FLAG_CONSTRAIN != 0,
+                from_center: flags & FLAG_FROM_CENTER != 0,
+            };
+            let Some(shape) =
+                tools::shape_from_drag(tool, Point::new(x0, y0), Point::new(x1, y1), opts)
+            else {
+                return;
+            };
+            let Some(ed) = this.editor.as_mut() else {
+                return;
+            };
+            // New shapes go on the top layer for now; a layers panel will choose.
+            let Some(layer) = ed.doc.roots().last().copied() else {
+                return;
+            };
+            let Ok((id, dirty)) = ed.add_shape(layer, shape) else {
+                return;
+            };
+            this.selection.set(&[id]);
+            if !this.append_to_scene(id) {
+                this.rebuild_scene();
+            }
+            if let Some(d) = dirty {
+                this.invalidate(d.inflate(2.0, 2.0));
+            }
+            this.request_tiles();
+        }
+        self.sync();
     }
 
     pub fn delete_selection(mut self: Pin<&mut Self>) {

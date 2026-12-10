@@ -60,6 +60,12 @@ impl Selection {
         self.ids.clear();
     }
 
+    /// Replace the selection with exactly `ids`.
+    pub fn set(&mut self, ids: &[ObjId]) {
+        self.ids.clear();
+        self.ids.extend_from_slice(ids);
+    }
+
     fn add(&mut self, id: ObjId) {
         if !self.contains(id) {
             self.ids.push(id);

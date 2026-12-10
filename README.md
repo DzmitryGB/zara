@@ -89,7 +89,7 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0â
 
 - [ ] Collapsible QML side panels: layers, properties, colour picker; toolbar and menus
 - [x] Selection: click, rubber-band, move, scale and rotate handles
-- [ ] Rectangle, ellipse and line tools
+- [x] Rectangle, ellipse and line tools
 - [ ] Snapping to grid and object bounds
 - [ ] Keyboard shortcuts and a hand/zoom tool
 

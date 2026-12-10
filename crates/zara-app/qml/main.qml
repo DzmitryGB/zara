@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Shapes
 import com.zara.app
 
 ApplicationWindow {
@@ -9,6 +10,9 @@ ApplicationWindow {
     visible: true
     title: "Zara"
     color: "#e0e0e0"
+
+    // The active tool: -1 select, 0 rectangle, 1 ellipse, 2 line.
+    property int activeTool: -1
 
     Backend {
         id: backend
@@ -57,6 +61,7 @@ ApplicationWindow {
             acceptedButtons: Qt.LeftButton
             hoverEnabled: true
             cursorShape: {
+                if (root.activeTool >= 0) return Qt.CrossCursor
                 if (mode === 1 && dragging) return Qt.ClosedHandCursor
                 var h = mode === 2 ? handle : hoverHandle
                 switch (h) {
@@ -68,7 +73,7 @@ ApplicationWindow {
                 default: return Qt.ArrowCursor
                 }
             }
-            // -1 = idle, 0 = rubber band, 1 = move, 2 = scale or rotate handle
+            // -1 = idle, 0 = rubber band, 1 = move, 2 = scale or rotate handle, 3 = drawing a shape
             property int mode: -1
             property int handle: -1             // handle being dragged (0-7 scale, 8 rotate)
             property int hoverHandle: -1
@@ -115,6 +120,10 @@ ApplicationWindow {
                 touchBand = (m.modifiers & Qt.AltModifier) !== 0
                 shown = [1, 0, 0, 1, 0, 0]
                 forceActiveFocus()
+                if (root.activeTool >= 0) {          // a shape tool: the drag draws a new shape
+                    mode = 3
+                    return
+                }
                 var wx = canvas.worldX(m.x), wy = canvas.worldY(m.y)
                 var h = backend.selectionCount > 0 ? backend.hitHandle(wx, wy, worldTol(), worldGap()) : -1
                 if (h >= 0) {
@@ -140,6 +149,15 @@ ApplicationWindow {
                     dragging = true
                     if (mode === 1 || mode === 2) backend.beginMove()
                 }
+                if (mode === 3) {
+                    // Shift: square, circle or 45 degree line. Alt: draw from the centre.
+                    backend.updatePreview(root.activeTool,
+                                          canvas.worldX(startX), canvas.worldY(startY),
+                                          canvas.worldX(curX), canvas.worldY(curY),
+                                          ((m.modifiers & Qt.ShiftModifier) ? 1 : 0)
+                                              | ((m.modifiers & Qt.AltModifier) ? 2 : 0))
+                    return
+                }
                 if (mode === 2) {
                     // Shift: keep proportions (scale) or snap to 15 degrees (rotate). Alt: scale from the centre.
                     backend.updateTransform(handle,
@@ -161,6 +179,12 @@ ApplicationWindow {
                     // Keep the overlay at the drop position until the re-rendered tiles are in.
                     if (backend.busy) finishing = true
                     else canvas.clearOverlay()
+                } else if (mode === 3 && dragging) {
+                    backend.createShape(root.activeTool,
+                                        canvas.worldX(startX), canvas.worldY(startY),
+                                        canvas.worldX(curX), canvas.worldY(curY),
+                                        ((m.modifiers & Qt.ShiftModifier) ? 1 : 0)
+                                            | ((m.modifiers & Qt.AltModifier) ? 2 : 0))
                 } else if (mode === 0 && dragging) {
                     backend.marquee(canvas.worldX(startX), canvas.worldY(startY),
                                     canvas.worldX(curX), canvas.worldY(curY),
@@ -247,6 +271,56 @@ ApplicationWindow {
             }
         }
 
+        // Preview of the shape being drawn.
+        Item {
+            id: preview
+            visible: tool.mode === 3 && tool.dragging
+            readonly property real s: canvas.scale
+            readonly property real ox: canvas.panX / canvas.dpr
+            readonly property real oy: canvas.panY / canvas.dpr
+            readonly property real x0: backend.pvX0 * s - ox
+            readonly property real y0: backend.pvY0 * s - oy
+            readonly property real x1: backend.pvX1 * s - ox
+            readonly property real y1: backend.pvY1 * s - oy
+            Rectangle {
+                visible: root.activeTool === 0
+                x: preview.x0; y: preview.y0
+                width: preview.x1 - preview.x0; height: preview.y1 - preview.y0
+                color: "#304a90d9"
+                border.color: "#1e3250"
+                border.width: 1
+            }
+            Shape {
+                anchors.fill: parent
+                visible: root.activeTool === 1
+                ShapePath {
+                    strokeColor: "#1e3250"
+                    strokeWidth: 1
+                    fillColor: "#304a90d9"
+                    PathAngleArc {
+                        centerX: (preview.x0 + preview.x1) / 2
+                        centerY: (preview.y0 + preview.y1) / 2
+                        radiusX: Math.abs(preview.x1 - preview.x0) / 2
+                        radiusY: Math.abs(preview.y1 - preview.y0) / 2
+                        startAngle: 0
+                        sweepAngle: 360
+                    }
+                }
+            }
+            Shape {
+                anchors.fill: parent
+                visible: root.activeTool === 2
+                ShapePath {
+                    strokeColor: "#1e3250"
+                    strokeWidth: 2
+                    fillColor: "transparent"
+                    startX: preview.x0
+                    startY: preview.y0
+                    PathLine { x: preview.x1; y: preview.y1 }
+                }
+            }
+        }
+
         // Rubber band.
         Rectangle {
             visible: tool.mode === 0 && tool.dragging
@@ -261,11 +335,37 @@ ApplicationWindow {
         }
     }
 
+    // Tool bar.
+    Row {
+        anchors { left: parent.left; top: parent.top; margins: 8 }
+        spacing: 4
+        z: 10
+        Repeater {
+            model: [
+                { name: "Select", tool: -1, key: "V" },
+                { name: "Rectangle", tool: 0, key: "R" },
+                { name: "Ellipse", tool: 1, key: "E" },
+                { name: "Line", tool: 2, key: "L" }
+            ]
+            delegate: Button {
+                required property var modelData
+                text: modelData.name + " (" + modelData.key + ")"
+                checkable: true
+                checked: root.activeTool === modelData.tool
+                onClicked: root.activeTool = modelData.tool
+            }
+        }
+    }
+    Shortcut { sequence: "V"; onActivated: root.activeTool = -1 }
+    Shortcut { sequence: "R"; onActivated: root.activeTool = 0 }
+    Shortcut { sequence: "E"; onActivated: root.activeTool = 1 }
+    Shortcut { sequence: "L"; onActivated: root.activeTool = 2 }
+
     Shortcut { sequences: [StandardKey.Delete, "Backspace"]; onActivated: backend.deleteSelection() }
     Shortcut { sequences: [StandardKey.Undo]; enabled: !tool.dragging; onActivated: backend.undo() }
     Shortcut { sequences: [StandardKey.Redo, "Ctrl+Y"]; enabled: !tool.dragging; onActivated: backend.redo() }
     Shortcut { sequences: [StandardKey.SelectAll]; onActivated: backend.selectAll() }
-    Shortcut { sequences: ["Escape"]; onActivated: backend.clearSelection() }
+    Shortcut { sequences: ["Escape"]; onActivated: { if (root.activeTool >= 0) root.activeTool = -1; else backend.clearSelection() } }
 
     Label {
         anchors { left: parent.left; bottom: parent.bottom; margins: 8 }
@@ -293,12 +393,14 @@ ApplicationWindow {
             var p = backend.screenshotPath()
             return suffix === "" ? p : p.replace(/\.png$/, "-" + suffix + ".png")
         }
-        function save(suffix, then) {
+        function save(suffix, then, keepRunning) {
             running = false
             canvas.grabToImage(function(result) {
                 result.saveToFile(name(suffix))
                 console.log('saved ' + name(suffix) + ' busy=' + backend.busy + ' sel=' + backend.selectionCount)
-                if (then) { running = true; then() } else Qt.quit()
+                if (then) { running = true; then() }
+                else if (keepRunning) running = true
+                else Qt.quit()
             })
         }
         function idle() { return !backend.busy && canvas.tileCount > 0 }
@@ -315,9 +417,43 @@ ApplicationWindow {
                 save("", null)
             }
         }
+        // Draw a rectangle, an ellipse and a line, then undo them all.
+        function drawScript() {
+            var W = canvas.width, H = canvas.height
+            function wx(f) { return canvas.worldX(W * f) }
+            function wy(f) { return canvas.worldY(H * f) }
+            if (!idle()) return
+            if (stage === 0) {
+                stage = 1
+                save("before", null, true)
+            } else if (stage === 1) {
+                // Show the preview of an ellipse being dragged out.
+                root.activeTool = 1
+                tool.mode = 3; tool.dragging = true
+                backend.updatePreview(1, wx(0.55), wy(0.2), wx(0.8), wy(0.45), 0)
+                stage = 2
+            } else if (stage === 2) {
+                stage = 3
+                save("preview", function() { tool.mode = -1; tool.dragging = false })
+            } else if (stage === 3) {
+                backend.createShape(0, wx(0.1), wy(0.1), wx(0.3), wy(0.3), 0)
+                backend.createShape(1, wx(0.55), wy(0.2), wx(0.8), wy(0.45), 0)
+                backend.createShape(2, wx(0.1), wy(0.6), wx(0.5), wy(0.9), 0)
+                root.activeTool = -1
+                stage = 4
+            } else if (stage === 4) {
+                stage = 5
+                save("drawn", function() { backend.undo(); backend.undo(); backend.undo() })
+            } else if (stage === 5) {
+                stage = 6
+                save("undone", null)
+            }
+        }
+
         // "1" or "move" drags the selection; "scale" and "rotate" use the handles.
         function dragScript() {
             var kind = backend.screenshotDrag()
+            if (kind === "draw") { drawScript(); return }
             var xform = kind === "scale" || kind === "rotate"
             if (stage === 0) {                       // wait for the first full render, then select
                 quiet = idle() ? quiet + 1 : 0
