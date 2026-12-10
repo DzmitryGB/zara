@@ -1,8 +1,8 @@
 name: CI
+# Disabled for now: runs only when started by hand (Actions tab -> Run workflow).
+# The workspace now includes zara-app, which needs Qt 6 and cmake on the runner.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   check:
