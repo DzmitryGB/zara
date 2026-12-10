@@ -7,6 +7,7 @@ mod file;
 pub mod handles;
 mod layers;
 mod model;
+pub mod nodes;
 pub mod pen;
 mod scene;
 mod selection;

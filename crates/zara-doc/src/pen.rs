@@ -116,7 +116,10 @@ impl PenPath {
         }
         if self.closed {
             let (last, first) = (self.anchors.last().unwrap(), &self.anchors[0]);
-            segment(&mut p, last, first.control_in(), first.pos);
+            // A straight closing segment is what ClosePath already draws.
+            if last.handle_out != Vec2::ZERO || first.handle_in != Vec2::ZERO {
+                segment(&mut p, last, first.control_in(), first.pos);
+            }
             p.close_path();
         } else if let (Some(c), Some(last)) = (cursor, self.anchors.last()) {
             segment(&mut p, last, c, c);
@@ -136,7 +139,7 @@ impl PenPath {
 
 /// A line if the start has no outgoing handle and the end's incoming control sits on
 /// the end point; otherwise a cubic.
-fn segment(p: &mut BezPath, from: &Anchor, control_in: Point, to: Point) {
+pub(crate) fn segment(p: &mut BezPath, from: &Anchor, control_in: Point, to: Point) {
     if from.handle_out == Vec2::ZERO && control_in == to {
         p.line_to(to);
     } else {
