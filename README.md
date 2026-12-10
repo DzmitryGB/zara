@@ -87,7 +87,7 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0â
 
 ### M2 â€” Tools and UI panels (5 weeks)
 
-- [ ] Collapsible QML side panels: layers, properties, colour picker; toolbar and menus
+- [x] Collapsible QML side panels: layers, properties, colour picker; toolbar and menus
 - [x] Selection: click, rubber-band, move, scale and rotate handles
 - [x] Rectangle, ellipse and line tools
 - [x] Snapping to grid and object bounds

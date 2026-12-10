@@ -669,6 +669,48 @@ ApplicationWindow {
                 save("", null)
             }
         }
+        // Layers: add, draw on the new one, hide and show the demo layer, reorder, rename,
+        // then undo all six edits and check the picture is exactly as it started.
+        function layersScript() {
+            if (!idle()) return
+            function layers() { return JSON.parse(backend.layersJson) }
+            if (stage === 0) {
+                stage = 1
+                console.log("layercheck start: " + backend.layersJson)
+                save("before", null, true)
+            } else if (stage === 1) {
+                var base = layers()[0].id
+                backend.addLayer()
+                var top = layers()[0]
+                console.log("layercheck added: " + backend.layersJson)
+                backend.createShape(1, canvas.worldX(canvas.width * 0.2), canvas.worldY(canvas.height * 0.2),
+                                    canvas.worldX(canvas.width * 0.7), canvas.worldY(canvas.height * 0.7), 0)
+                console.log("layercheck drew on the new (active) layer: " + backend.layersJson)
+                backend.setLayerVisible(base, false)
+                console.log("layercheck hid the demo layer: " + backend.layersJson + " objects=" + backend.objectCount)
+                stage = 2
+            } else if (stage === 2) {
+                stage = 3
+                save("hidden", function() {
+                    var ls = layers()
+                    var base2 = ls[ls.length - 1].id, top2 = ls[0].id
+                    backend.setLayerVisible(base2, true)
+                    backend.moveLayer(top2, -1)               // the new layer goes under the demo layer
+                    backend.renameLayer(top2, "  Sketch  ")
+                    console.log("layercheck shown, reordered and renamed: " + backend.layersJson)
+                }, false, panel)
+            } else if (stage === 3) {
+                stage = 4
+                save("reordered", function() {
+                    for (var i = 0; i < 6; i++) backend.undo()
+                    console.log("layercheck after 6 undos: " + backend.layersJson + " modified=" + backend.modified)
+                })
+            } else if (stage === 4) {
+                stage = 5
+                save("undone", null)
+            }
+        }
+
         // Recolour the selection the way a slider drag does (many edits in a row), check it
         // undoes as one step, and capture the properties panel with the picker open.
         function styleScript() {
@@ -865,6 +907,7 @@ ApplicationWindow {
             if (kind === "fit") { fitScript(); return }
             if (kind === "file") { fileScript(); return }
             if (kind === "style") { styleScript(); return }
+            if (kind === "layers") { layersScript(); return }
             var xform = kind === "scale" || kind === "rotate"
             if (stage === 0) {                       // wait for the first full render, then select
                 quiet = idle() ? quiet + 1 : 0

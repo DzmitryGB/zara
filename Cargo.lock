@@ -2622,6 +2622,7 @@ dependencies = [
  "cxx-qt",
  "cxx-qt-build",
  "cxx-qt-lib",
+ "serde_json",
  "zara-doc",
  "zara-render",
 ]

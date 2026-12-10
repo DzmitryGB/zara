@@ -43,9 +43,19 @@ pub struct Document {
     /// World-space bounds (including stroke) of every shape, mirrored in `index`.
     pub(crate) bounds: HashMap<ObjId, Rect>,
     pub(crate) index: RTree<Entry>,
+    /// Bumped by every edit that can change which objects are drawn or in what order
+    /// (adding, removing, moving, showing or hiding). Edits that only change a shape's
+    /// look or place leave it alone.
+    pub(crate) structure_epoch: u64,
 }
 
 impl Document {
+    /// See the field of the same name: a changed value means the list of drawn objects
+    /// (not just their appearance) may have changed.
+    pub fn structure_epoch(&self) -> u64 {
+        self.structure_epoch
+    }
+
     pub fn new() -> Self {
         Self {
             next_id: 1,

@@ -47,6 +47,11 @@ pub enum Command {
         id: ObjId,
         visible: bool,
     },
+    /// Rename an object (`None` clears the name).
+    SetName {
+        id: ObjId,
+        name: Option<String>,
+    },
     /// Reparent and/or reorder. `index` counts children after the node is detached.
     Move {
         id: ObjId,
@@ -116,6 +121,15 @@ impl Document {
 
     /// Apply `cmd`; returns the inverse command and the world-space dirty rectangle.
     pub fn apply(&mut self, cmd: Command) -> Result<(Command, Option<Rect>), DocError> {
+        if matches!(
+            cmd,
+            Command::Add { .. }
+                | Command::Remove { .. }
+                | Command::Move { .. }
+                | Command::SetVisible { .. }
+        ) {
+            self.structure_epoch += 1;
+        }
         match cmd {
             Command::Add {
                 parent,
@@ -208,6 +222,11 @@ impl Document {
                 }
                 Ok((Command::SetVisible { id, visible: old }, dirty))
             }
+            Command::SetName { id, name } => {
+                let n = self.nodes.get_mut(&id).ok_or(DocError::NoSuchNode(id))?;
+                let old = std::mem::replace(&mut n.name, name);
+                Ok((Command::SetName { id, name: old }, None))
+            }
             Command::Move { id, parent, index } => {
                 let node = self.nodes.get(&id).ok_or(DocError::NoSuchNode(id))?;
                 self.check_parent(id, &node.kind.clone(), parent)?;
@@ -284,7 +303,10 @@ impl Editor {
     pub fn new() -> Self {
         let mut doc = Document::new();
         let id = doc.alloc_id();
-        let layer = Node::new(id, Kind::Layer { children: vec![] });
+        let mut layer = Node::new(id, Kind::Layer { children: vec![] });
+        // Named explicitly: default names are positional, so an unnamed layer would be
+        // relabelled whenever layers are reordered.
+        layer.name = Some("Layer 1".to_string());
         doc.apply(Command::Add {
             parent: None,
             index: 0,

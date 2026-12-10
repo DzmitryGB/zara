@@ -73,6 +73,8 @@ pub mod qobject {
         #[qproperty(f64, pv_y0, cxx_name = "pvY0")]
         #[qproperty(f64, pv_x1, cxx_name = "pvX1")]
         #[qproperty(f64, pv_y1, cxx_name = "pvY1")]
+        /// Layers, topmost first, as JSON: `[{"id", "name", "visible", "count", "active"}]`.
+        #[qproperty(QString, layers_json, cxx_name = "layersJson")]
         #[qproperty(QString, style_fill, cxx_name = "styleFill")]
         #[qproperty(bool, style_fill_on, cxx_name = "styleFillOn")]
         #[qproperty(QString, style_stroke, cxx_name = "styleStroke")]
@@ -237,6 +239,34 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setStrokeWidth"]
         fn set_stroke_width(self: Pin<&mut Backend>, width: f64);
+
+        /// Add an empty layer on top and make it the layer new shapes go on.
+        #[qinvokable]
+        #[cxx_name = "addLayer"]
+        fn add_layer(self: Pin<&mut Backend>);
+
+        /// Delete a layer and everything on it (the last layer can't be deleted).
+        #[qinvokable]
+        #[cxx_name = "deleteLayer"]
+        fn delete_layer(self: Pin<&mut Backend>, id: i64);
+
+        #[qinvokable]
+        #[cxx_name = "setLayerVisible"]
+        fn set_layer_visible(self: Pin<&mut Backend>, id: i64, visible: bool);
+
+        #[qinvokable]
+        #[cxx_name = "renameLayer"]
+        fn rename_layer(self: Pin<&mut Backend>, id: i64, name: &QString);
+
+        /// Move a layer up (`delta` > 0) or down in the paint order.
+        #[qinvokable]
+        #[cxx_name = "moveLayer"]
+        fn move_layer(self: Pin<&mut Backend>, id: i64, delta: i32);
+
+        /// Choose the layer new shapes are drawn on.
+        #[qinvokable]
+        #[cxx_name = "setActiveLayer"]
+        fn set_active_layer(self: Pin<&mut Backend>, id: i64);
 
         /// Start an empty document.
         #[qinvokable]
@@ -404,6 +434,9 @@ pub struct BackendRust {
     pv_y0: f64,
     pv_x1: f64,
     pv_y1: f64,
+    layers_json: QString,
+    /// The layer new shapes go on; the top layer if unset or gone.
+    active_layer: Option<zara_doc::ObjId>,
     style_fill: QString,
     style_fill_on: bool,
     style_stroke: QString,
@@ -437,9 +470,10 @@ pub struct BackendRust {
     full_scene: Option<Arc<Scene>>,
     /// Position of each object in `full_scene` (by id), for patching after an edit.
     full_index: HashMap<u64, usize>,
-    /// Document size when `full_scene` was last rebuilt in full; a different size
-    /// means objects were added or removed and the scene must be rebuilt.
-    scene_doc_len: usize,
+    /// `Document::structure_epoch` that `full_scene` reflects. A different value means
+    /// objects were added, removed, reordered or shown or hidden, so patching is not
+    /// enough and the scene is rebuilt.
+    scene_epoch: u64,
     /// What background tiles render: the full scene, or the scene minus the selection while dragging.
     scene: Option<Arc<Scene>>,
     /// The selection alone, rendered into the overlay layer while dragging.
@@ -505,6 +539,7 @@ struct Snapshot {
     can_redo: bool,
     modified: bool,
     style: Option<Style>,
+    layers: String,
     busy: bool,
 }
 
@@ -532,6 +567,8 @@ impl Default for BackendRust {
             pv_y0: 0.0,
             pv_x1: 0.0,
             pv_y1: 0.0,
+            layers_json: QString::default(),
+            active_layer: None,
             style_fill: QString::default(),
             style_fill_on: false,
             style_stroke: QString::default(),
@@ -562,7 +599,7 @@ impl Default for BackendRust {
             selection: Selection::new(),
             full_scene: None,
             full_index: HashMap::new(),
-            scene_doc_len: 0,
+            scene_epoch: 0,
             scene: None,
             overlay_scene: None,
             move_active: false,
@@ -673,6 +710,7 @@ impl BackendRust {
             can_redo: ed.is_some_and(|e| e.can_redo()),
             modified: ed.is_some_and(|e| e.state_id() != self.saved_state),
             style: ed.and_then(|e| e.doc.first_style(self.selection.ids())),
+            layers: ed.map_or_else(|| "[]".to_string(), |e| self.layers_json_for(e)),
             busy: !self.inflight.is_empty(),
         }
     }
@@ -748,6 +786,7 @@ impl BackendRust {
     /// Make `ed` the open document, dropping everything rendered for the old one.
     fn install_editor(&mut self, ed: Editor) {
         self.saved_state = ed.state_id();
+        self.active_layer = None;
         self.editor = Some(ed);
         self.selection.clear();
         self.move_active = false;
@@ -763,6 +802,50 @@ impl BackendRust {
                 qobject::zara_canvas_clear(self.canvas);
                 qobject::zara_canvas_clear_overlay(self.canvas);
             }
+        }
+        self.request_tiles();
+    }
+
+    /// The layer new shapes go on: the chosen one if it still exists, else the top layer.
+    fn target_layer(&self) -> Option<zara_doc::ObjId> {
+        let ed = self.editor.as_ref()?;
+        self.active_layer
+            .filter(|l| ed.doc.roots().contains(l))
+            .or_else(|| ed.doc.roots().last().copied())
+    }
+
+    /// The layers panel's data, topmost layer first.
+    fn layers_json_for(&self, ed: &Editor) -> String {
+        let active = self.target_layer();
+        let rows: Vec<_> = ed
+            .doc
+            .layers()
+            .into_iter()
+            .rev()
+            .map(|l| {
+                serde_json::json!({
+                    "id": l.id.0,
+                    "name": l.name,
+                    "visible": l.visible,
+                    "count": l.count,
+                    "active": Some(l.id) == active,
+                })
+            })
+            .collect();
+        serde_json::Value::Array(rows).to_string()
+    }
+
+    /// Run a layer edit. The paint order or visibility of whole layers can change, so the
+    /// render scene is rebuilt rather than patched, and the selection is dropped.
+    fn layer_edit(&mut self, f: impl FnOnce(&mut Editor) -> Option<Option<KRect>>) {
+        let Some(ed) = self.editor.as_mut() else {
+            return;
+        };
+        let Some(dirty) = f(ed) else { return };
+        self.selection.clear();
+        self.rebuild_scene();
+        if let Some(d) = dirty {
+            self.invalidate(d.inflate(2.0, 2.0));
         }
         self.request_tiles();
     }
@@ -786,7 +869,7 @@ impl BackendRust {
             .enumerate()
             .map(|(i, o)| (o.id, i))
             .collect();
-        self.scene_doc_len = ed.doc.len();
+        self.scene_epoch = ed.doc.structure_epoch();
         MAX_SCENE_BUILD_NS.fetch_max(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
         self.set_full_scene(scene);
     }
@@ -811,7 +894,7 @@ impl BackendRust {
                 .is_some_and(|n| n.kind.children().last() == Some(&id))
         }) && ed.doc.node(id).and_then(|n| n.parent)
             == ed.doc.roots().last().copied();
-        if !on_top_layer || ed.doc.len() != self.scene_doc_len + 1 {
+        if !on_top_layer || ed.doc.structure_epoch() != self.scene_epoch + 1 {
             return false;
         }
         let mut objects = full.objects.clone();
@@ -820,7 +903,7 @@ impl BackendRust {
             self.full_index.insert(o.id, list.len());
             list.push(Arc::new(o));
         }
-        self.scene_doc_len = ed.doc.len();
+        self.scene_epoch = ed.doc.structure_epoch();
         self.set_full_scene(Scene {
             objects,
             hidden: Arc::default(),
@@ -836,7 +919,7 @@ impl BackendRust {
         let (Some(full), Some(dirty)) = (self.full_scene.clone(), dirty) else {
             return self.rebuild_scene();
         };
-        if ed.doc.len() != self.scene_doc_len {
+        if ed.doc.structure_epoch() != self.scene_epoch {
             return self.rebuild_scene();
         }
         let t0 = Instant::now();
@@ -1102,6 +1185,91 @@ impl qobject::Backend {
         });
     }
 
+    pub fn add_layer(mut self: Pin<&mut Self>) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            let mut added = None;
+            this.layer_edit(|ed| {
+                let id = ed.add_layer().ok()?;
+                added = Some(id);
+                Some(None)
+            });
+            if added.is_some() {
+                this.active_layer = added;
+            }
+        }
+        self.sync();
+    }
+
+    pub fn delete_layer(mut self: Pin<&mut Self>, id: i64) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            let id = zara_doc::ObjId(id as u64);
+            this.layer_edit(|ed| {
+                let cmd = ed.doc.remove_layer_command(id)?;
+                Some(ed.exec(cmd).ok().flatten())
+            });
+        }
+        self.sync();
+    }
+
+    pub fn set_layer_visible(mut self: Pin<&mut Self>, id: i64, visible: bool) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            let id = zara_doc::ObjId(id as u64);
+            this.layer_edit(|ed| {
+                if ed.doc.node(id)?.visible == visible {
+                    return None;
+                }
+                Some(ed.exec(Command::SetVisible { id, visible }).ok().flatten())
+            });
+        }
+        self.sync();
+    }
+
+    pub fn rename_layer(mut self: Pin<&mut Self>, id: i64, name: &QString) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            let id = zara_doc::ObjId(id as u64);
+            let trimmed = String::from(name).trim().to_string();
+            let name = (!trimmed.is_empty()).then_some(trimmed);
+            // Renaming repaints nothing, so leave the scene and the selection alone.
+            if let Some(ed) = this.editor.as_mut() {
+                if ed.doc.node(id).is_some_and(|n| n.name != name) {
+                    let _ = ed.exec(Command::SetName { id, name });
+                }
+            }
+        }
+        self.sync();
+    }
+
+    pub fn move_layer(mut self: Pin<&mut Self>, id: i64, delta: i32) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            let id = zara_doc::ObjId(id as u64);
+            this.layer_edit(|ed| {
+                let cmd = ed.doc.move_layer_command(id, delta)?;
+                Some(ed.exec(cmd).ok().flatten())
+            });
+        }
+        self.sync();
+    }
+
+    pub fn set_active_layer(mut self: Pin<&mut Self>, id: i64) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            let id = zara_doc::ObjId(id as u64);
+            if this
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.doc.roots().contains(&id))
+            {
+                this.active_layer = Some(id);
+            }
+        }
+        self.sync();
+    }
+
     pub fn new_document(mut self: Pin<&mut Self>) {
         self.as_mut()
             .rust_mut()
@@ -1179,6 +1347,8 @@ impl qobject::Backend {
         self.as_mut().set_can_undo(snap.can_undo);
         self.as_mut().set_can_redo(snap.can_redo);
         self.as_mut().set_modified(snap.modified);
+        self.as_mut()
+            .set_layers_json(QString::from(snap.layers.as_str()));
         // The panel shows the first shape's style; with nothing selected it keeps the last.
         if let Some(st) = &snap.style {
             let (fill, fill_on) = match &st.fill {
@@ -1497,11 +1667,10 @@ impl qobject::Backend {
             else {
                 return;
             };
-            let Some(ed) = this.editor.as_mut() else {
+            let Some(layer) = this.target_layer() else {
                 return;
             };
-            // New shapes go on the top layer for now; a layers panel will choose.
-            let Some(layer) = ed.doc.roots().last().copied() else {
+            let Some(ed) = this.editor.as_mut() else {
                 return;
             };
             let Ok((id, dirty)) = ed.add_shape(layer, shape) else {
