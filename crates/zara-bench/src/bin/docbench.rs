@@ -10,7 +10,8 @@
 
 use std::time::Instant;
 
-use zara_doc::kurbo::{Affine, Point};
+use zara_doc::kurbo::{Affine, Point, Rect};
+use zara_doc::snap::{snap_box, SnapConfig};
 use zara_doc::{Command, Document, Editor, Kind, Node, ObjId, Style, SubTree};
 
 struct Rng(u64);
@@ -137,6 +138,37 @@ fn main() {
     );
     let worst = pct(&mut times, 1.0);
     check("slowest click", worst, 1.0);
+
+    // Snapping: a 200 x 150 box dragged to random places, snapping to the grid and to
+    // the edges and centres of the other objects. This runs on every mouse move.
+    println!("snap (2,000 random box positions, grid + objects):");
+    let mut cfg = SnapConfig {
+        grid: Some(10.0),
+        objects: true,
+        tol: 6.0,
+        region: None,
+    };
+    let none = std::collections::HashSet::new();
+    let mut times = Vec::new();
+    let mut snapped = 0;
+    for _ in 0..2000 {
+        let (x, y) = (rng.f() * 6000.0, rng.f() * 4000.0);
+        let b = Rect::new(x, y, x + 200.0, y + 150.0);
+        // The visible part of the page: about a 1920 x 1080 window around the box.
+        cfg.region = Some(Rect::new(x - 860.0, y - 465.0, x + 1060.0, y + 615.0));
+        let t = Instant::now();
+        let r = snap_box(&ed.doc, b, &cfg, &none);
+        times.push(ms(t));
+        snapped += (r.guide_x.is_some() || r.guide_y.is_some()) as usize;
+    }
+    println!("  snapped={snapped}/2000");
+    println!(
+        "  p50={:.4} ms p99={:.4}",
+        pct(&mut times, 0.5),
+        pct(&mut times, 0.99)
+    );
+    let worst = pct(&mut times, 1.0);
+    check("slowest snap", worst, 2.0);
 
     // Undo / redo of single edits.
     println!("undo/redo (single edits):");

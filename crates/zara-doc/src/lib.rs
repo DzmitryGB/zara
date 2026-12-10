@@ -8,6 +8,7 @@ pub mod handles;
 mod model;
 mod scene;
 mod selection;
+pub mod snap;
 pub mod tools;
 
 pub use command::{Command, Editor, SubTree};

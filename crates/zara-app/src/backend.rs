@@ -11,6 +11,7 @@ use std::time::Instant;
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use zara_doc::handles::{self, DragOpts, Handle};
 use zara_doc::kurbo::{Affine, Point, Rect as KRect};
+use zara_doc::snap::{self, SnapConfig, Snapped};
 use zara_doc::tools::{self, ShapeOpts, ShapeTool};
 use zara_doc::{
     build_scene, scene_object, Command, Editor, Kind, Node, Paint, PressAction, RectMode,
@@ -70,6 +71,15 @@ pub mod qobject {
         #[qproperty(f64, pv_y0, cxx_name = "pvY0")]
         #[qproperty(f64, pv_x1, cxx_name = "pvX1")]
         #[qproperty(f64, pv_y1, cxx_name = "pvY1")]
+        #[qproperty(bool, snap_grid, cxx_name = "snapGrid")]
+        #[qproperty(bool, snap_objects, cxx_name = "snapObjects")]
+        #[qproperty(f64, grid_step, cxx_name = "gridStep")]
+        #[qproperty(bool, has_guide_x, cxx_name = "hasGuideX")]
+        #[qproperty(bool, has_guide_y, cxx_name = "hasGuideY")]
+        #[qproperty(f64, guide_x, cxx_name = "guideX")]
+        #[qproperty(f64, guide_y, cxx_name = "guideY")]
+        #[qproperty(f64, mv_dx, cxx_name = "mvDx")]
+        #[qproperty(f64, mv_dy, cxx_name = "mvDy")]
         #[qproperty(bool, can_undo, cxx_name = "canUndo")]
         #[qproperty(bool, can_redo, cxx_name = "canRedo")]
         type Backend = super::BackendRust;
@@ -188,6 +198,16 @@ pub mod qobject {
             y1: f64,
             flags: i32,
         );
+
+        /// During a move drag: the world-space drag so far; publishes the snapped
+        /// delta as `mvDx`, `mvDy` (and the guides it snapped to). `bypass` skips snapping.
+        #[qinvokable]
+        #[cxx_name = "updateMove"]
+        fn update_move(self: Pin<&mut Backend>, dx: f64, dy: f64, bypass: bool);
+
+        #[qinvokable]
+        #[cxx_name = "clearGuides"]
+        fn clear_guides(self: Pin<&mut Backend>);
 
         #[qinvokable]
         #[cxx_name = "deleteSelection"]
@@ -316,6 +336,15 @@ pub struct BackendRust {
     pv_y0: f64,
     pv_x1: f64,
     pv_y1: f64,
+    snap_grid: bool,
+    snap_objects: bool,
+    grid_step: f64,
+    has_guide_x: bool,
+    has_guide_y: bool,
+    guide_x: f64,
+    guide_y: f64,
+    mv_dx: f64,
+    mv_dy: f64,
     can_undo: bool,
     can_redo: bool,
     xf_a: f64,
@@ -356,6 +385,14 @@ pub struct BackendRust {
 /// `updateTransform` flags: keep proportions or snap angles / scale about the centre.
 const FLAG_CONSTRAIN: i32 = 1;
 const FLAG_FROM_CENTER: i32 = 2;
+/// Skip snapping for this update (the user is holding the bypass key).
+const FLAG_BYPASS: i32 = 4;
+
+/// Snap attraction distance and the closest grid lines are allowed to get, in logical pixels.
+const SNAP_TOLERANCE_PX: f64 = 6.0;
+const GRID_MIN_PX: f64 = 8.0;
+/// Base grid spacing in world units.
+const GRID_SIZE: f64 = 10.0;
 
 /// Overlay tiles share the tile pool but are keyed far away from real zoom keys.
 const OVERLAY_KEY_OFFSET: i32 = 1_000_000_000;
@@ -416,6 +453,15 @@ impl Default for BackendRust {
             pv_y0: 0.0,
             pv_x1: 0.0,
             pv_y1: 0.0,
+            snap_grid: false,
+            snap_objects: true,
+            grid_step: 10.0,
+            has_guide_x: false,
+            has_guide_y: false,
+            guide_x: 0.0,
+            guide_y: 0.0,
+            mv_dx: 0.0,
+            mv_dy: 0.0,
             can_undo: false,
             can_redo: false,
             xf_a: 1.0,
@@ -540,6 +586,74 @@ impl BackendRust {
             can_redo: ed.is_some_and(|e| e.can_redo()),
             busy: !self.inflight.is_empty(),
         }
+    }
+
+    /// Logical pixels per world unit at the current zoom.
+    fn px_per_unit(&self) -> f64 {
+        level_scale(self.view.zoom_index) as f64
+    }
+
+    /// The part of the document currently on screen, in world units.
+    fn visible_world_rect(&self) -> KRect {
+        let v = &self.view;
+        let dev = (level_scale(v.zoom_index) as f64 * v.dpr).max(1e-9); // device px per world unit
+        KRect::new(
+            v.pan_x / dev,
+            v.pan_y / dev,
+            (v.pan_x + v.width) / dev,
+            (v.pan_y + v.height) / dev,
+        )
+    }
+
+    /// The snapping settings now in force; `bypass` turns snapping off for one update.
+    fn snap_config(&self, bypass: bool) -> SnapConfig {
+        if bypass {
+            return SnapConfig::OFF;
+        }
+        let ppu = self.px_per_unit();
+        SnapConfig {
+            grid: self
+                .snap_grid
+                .then(|| snap::effective_grid(GRID_SIZE, ppu, GRID_MIN_PX)),
+            objects: self.snap_objects,
+            tol: SNAP_TOLERANCE_PX / ppu.max(1e-9),
+            region: Some(self.visible_world_rect()),
+        }
+    }
+
+    /// Ids of the shapes being dragged: they must not attract themselves.
+    fn dragged_ids(&self) -> HashSet<zara_doc::ObjId> {
+        self.editor
+            .as_ref()
+            .map(|e| self.selection.shape_ids(&e.doc).into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    /// Snap a point in world space (no exclusions).
+    fn snap_world_point(&self, p: Point, bypass: bool) -> Snapped {
+        match &self.editor {
+            Some(ed) => snap::snap_point(&ed.doc, p, &self.snap_config(bypass), &HashSet::new()),
+            None => Snapped::default(),
+        }
+    }
+
+    /// Both ends of a shape drag after snapping, and the snap of the moving end.
+    fn snapped_drag(
+        &self,
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+        bypass: bool,
+    ) -> (Point, Point, Snapped) {
+        let (a, b) = (Point::new(x0, y0), Point::new(x1, y1));
+        let sa = self.snap_world_point(a, bypass);
+        let sb = self.snap_world_point(b, bypass);
+        (
+            Point::new(a.x + sa.dx, a.y + sa.dy),
+            Point::new(b.x + sb.dx, b.y + sb.dy),
+            sb,
+        )
     }
 
     /// Rebuild the whole render scene from the document.
@@ -969,7 +1083,41 @@ impl qobject::Backend {
             }
         }
         self.as_mut().publish_transform();
+        self.as_mut().clear_guides();
         self.sync();
+    }
+
+    fn set_guides(mut self: Pin<&mut Self>, s: &Snapped) {
+        self.as_mut().set_has_guide_x(s.guide_x.is_some());
+        self.as_mut().set_has_guide_y(s.guide_y.is_some());
+        if let Some(x) = s.guide_x {
+            self.as_mut().set_guide_x(x);
+        }
+        if let Some(y) = s.guide_y {
+            self.as_mut().set_guide_y(y);
+        }
+    }
+
+    pub fn clear_guides(self: Pin<&mut Self>) {
+        self.set_guides(&Snapped::default());
+    }
+
+    pub fn update_move(mut self: Pin<&mut Self>, dx: f64, dy: f64, bypass: bool) {
+        let snapped = {
+            let this = self.as_ref();
+            match (&this.editor, this.move_box) {
+                (Some(ed), Some(b)) if this.move_active => snap::snap_box(
+                    &ed.doc,
+                    b + zara_doc::kurbo::Vec2::new(dx, dy),
+                    &this.snap_config(bypass),
+                    &this.dragged_ids(),
+                ),
+                _ => Snapped::default(),
+            }
+        };
+        self.as_mut().set_mv_dx(dx + snapped.dx);
+        self.as_mut().set_mv_dy(dy + snapped.dy);
+        self.set_guides(&snapped);
     }
 
     /// Mirror `xform` into the `xfA`..`xfF` properties for the QML overlay.
@@ -1002,6 +1150,7 @@ impl qobject::Backend {
         to_y: f64,
         flags: i32,
     ) {
+        let mut guides = Snapped::default();
         {
             let this = self.as_mut().rust_mut().get_mut();
             let (Some(b), Some(h)) = (this.move_box, Handle::from_index(handle)) else {
@@ -1014,14 +1163,25 @@ impl qobject::Backend {
                 constrain: flags & FLAG_CONSTRAIN != 0,
                 from_center: flags & FLAG_FROM_CENTER != 0,
             };
-            this.xform = handles::drag_transform(
-                b,
-                h,
-                Point::new(from_x, from_y),
-                Point::new(to_x, to_y),
-                opts,
-            );
+            let (from, mut to) = (Point::new(from_x, from_y), Point::new(to_x, to_y));
+            // Scaling: snap where the dragged handle itself ends up, on the axes it moves.
+            if let (Handle::Scale(i), Some(ed)) = (h, this.editor.as_ref()) {
+                let target = handles::handle_point(b, h, 0.0) + (to - from);
+                let cfg = this.snap_config(flags & FLAG_BYPASS != 0);
+                let s = snap::snap_point(&ed.doc, target, &cfg, &this.dragged_ids());
+                let (moves_x, moves_y) = (i % 4 != 1, i % 4 != 3);
+                if moves_x {
+                    to.x += s.dx;
+                    guides.guide_x = s.guide_x;
+                }
+                if moves_y {
+                    to.y += s.dy;
+                    guides.guide_y = s.guide_y;
+                }
+            }
+            this.xform = handles::drag_transform(b, h, from, to, opts);
         }
+        self.as_mut().set_guides(&guides);
         self.publish_transform();
     }
 
@@ -1041,7 +1201,7 @@ impl qobject::Backend {
             constrain: flags & FLAG_CONSTRAIN != 0,
             from_center: flags & FLAG_FROM_CENTER != 0,
         };
-        let (a, b) = (Point::new(x0, y0), Point::new(x1, y1));
+        let (a, b, snapped) = self.snapped_drag(x0, y0, x1, y1, flags & FLAG_BYPASS != 0);
         let (p, q) = if tool == ShapeTool::Line {
             tools::drag_line(a, b, opts)
         } else {
@@ -1052,6 +1212,7 @@ impl qobject::Backend {
         self.as_mut().set_pv_y0(p.y);
         self.as_mut().set_pv_x1(q.x);
         self.as_mut().set_pv_y1(q.y);
+        self.set_guides(&snapped);
     }
 
     pub fn create_shape(
@@ -1096,6 +1257,7 @@ impl qobject::Backend {
             }
             this.request_tiles();
         }
+        self.as_mut().clear_guides();
         self.sync();
     }
 
@@ -1158,6 +1320,8 @@ impl qobject::Backend {
             this.request_tiles();
             !this.inflight.is_empty()
         };
+        let step = snap::effective_grid(GRID_SIZE, level_scale(zoom_index) as f64, GRID_MIN_PX);
+        self.as_mut().set_grid_step(step);
         self.as_mut().set_busy(busy);
         MAX_UPDATE_VIEW_NS.fetch_max(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }

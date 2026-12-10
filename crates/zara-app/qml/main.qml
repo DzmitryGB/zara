@@ -95,7 +95,7 @@ ApplicationWindow {
                 if (!dragging || (mode !== 1 && mode !== 2)) return
                 if (backend.busy || !canvas.overlayActive) return
                 if (mode === 1) {
-                    shown = [1, 0, 0, 1, curX - startX, curY - startY]
+                    shown = [1, 0, 0, 1, backend.mvDx * canvas.scale, backend.mvDy * canvas.scale]
                 } else {
                     // World affine -> screen: same linear part, translation M*o + s*t - o,
                     // where o is the pan in logical pixels.
@@ -107,6 +107,12 @@ ApplicationWindow {
                              b * ox + d * oy + s * backend.xfF - oy]
                 }
                 canvas.setOverlayTransform(shown[0], shown[1], shown[2], shown[3], shown[4], shown[5])
+            }
+
+            // Modifier bits for the backend: 1 Shift (constrain), 2 Alt (from centre), 4 Ctrl (bypass snapping).
+            function flagsOf(mods) {
+                return ((mods & Qt.ShiftModifier) ? 1 : 0) | ((mods & Qt.AltModifier) ? 2 : 0)
+                       | ((mods & Qt.ControlModifier) ? 4 : 0)
             }
 
             function worldTol() { return handleTol / canvas.scale }
@@ -154,8 +160,7 @@ ApplicationWindow {
                     backend.updatePreview(root.activeTool,
                                           canvas.worldX(startX), canvas.worldY(startY),
                                           canvas.worldX(curX), canvas.worldY(curY),
-                                          ((m.modifiers & Qt.ShiftModifier) ? 1 : 0)
-                                              | ((m.modifiers & Qt.AltModifier) ? 2 : 0))
+                                          flagsOf(m.modifiers))
                     return
                 }
                 if (mode === 2) {
@@ -163,16 +168,18 @@ ApplicationWindow {
                     backend.updateTransform(handle,
                                             canvas.worldX(startX), canvas.worldY(startY),
                                             canvas.worldX(curX), canvas.worldY(curY),
-                                            ((m.modifiers & Qt.ShiftModifier) ? 1 : 0)
-                                                | ((m.modifiers & Qt.AltModifier) ? 2 : 0))
+                                            flagsOf(m.modifiers))
+                }
+                if (mode === 1) {
+                    backend.updateMove((curX - startX) / canvas.scale, (curY - startY) / canvas.scale,
+                                       (m.modifiers & Qt.ControlModifier) !== 0)
                 }
                 applyOverlay()
             }
             onReleased: (m) => {
                 if ((mode === 1 || mode === 2) && dragging) {
                     if (mode === 1) {
-                        var s = canvas.scale
-                        backend.commitMove((curX - startX) / s, (curY - startY) / s)
+                        backend.commitMove(backend.mvDx, backend.mvDy)
                     } else {
                         backend.commitTransform()
                     }
@@ -183,8 +190,7 @@ ApplicationWindow {
                     backend.createShape(root.activeTool,
                                         canvas.worldX(startX), canvas.worldY(startY),
                                         canvas.worldX(curX), canvas.worldY(curY),
-                                        ((m.modifiers & Qt.ShiftModifier) ? 1 : 0)
-                                            | ((m.modifiers & Qt.AltModifier) ? 2 : 0))
+                                        flagsOf(m.modifiers))
                 } else if (mode === 0 && dragging) {
                     backend.marquee(canvas.worldX(startX), canvas.worldY(startY),
                                     canvas.worldX(curX), canvas.worldY(curY),
@@ -211,6 +217,52 @@ ApplicationWindow {
         Connections {
             target: canvas
             function onOverlayChanged() { tool.applyOverlay() }
+        }
+
+        // Grid lines, shown while grid snapping is on.
+        Shape {
+            id: gridLines
+            anchors.fill: parent
+            visible: backend.snapGrid
+            // Rebuilt whenever the view or the grid spacing changes.
+            readonly property var lines: {
+                var out = []
+                var s = canvas.scale, step = backend.gridStep
+                if (!backend.snapGrid || step <= 0 || s <= 0) return out
+                var ox = canvas.panX / canvas.dpr, oy = canvas.panY / canvas.dpr
+                var w = width, h = height
+                for (var x = Math.floor(ox / s / step) * step; x * s - ox <= w; x += step) {
+                    var sx = Math.round(x * s - ox) + 0.5
+                    out.push([Qt.point(sx, 0), Qt.point(sx, h)])
+                }
+                for (var y = Math.floor(oy / s / step) * step; y * s - oy <= h; y += step) {
+                    var sy = Math.round(y * s - oy) + 0.5
+                    out.push([Qt.point(0, sy), Qt.point(w, sy)])
+                }
+                return out
+            }
+            ShapePath {
+                strokeColor: "#302979ff"
+                strokeWidth: 1
+                fillColor: "transparent"
+                PathMultiline { paths: gridLines.lines }
+            }
+        }
+
+        // Snap guides: the lines a drag has locked onto (above the selection outline).
+        Rectangle {
+            visible: backend.hasGuideX
+            z: 5
+            x: Math.round(backend.guideX * canvas.scale - canvas.panX / canvas.dpr)
+            y: 0; width: 1; height: parent.height
+            color: "#ff2d95"
+        }
+        Rectangle {
+            visible: backend.hasGuideY
+            z: 5
+            x: 0; width: parent.width; height: 1
+            y: Math.round(backend.guideY * canvas.scale - canvas.panY / canvas.dpr)
+            color: "#ff2d95"
         }
 
         // Selection bounds. While a drag preview is showing it follows the overlay.
@@ -356,6 +408,25 @@ ApplicationWindow {
             }
         }
     }
+    Row {
+        anchors { right: parent.right; top: parent.top; margins: 8 }
+        spacing: 4
+        z: 10
+        Button {
+            text: "Grid snap (G)"
+            checkable: true
+            checked: backend.snapGrid
+            onClicked: backend.snapGrid = checked
+        }
+        Button {
+            text: "Object snap (S)"
+            checkable: true
+            checked: backend.snapObjects
+            onClicked: backend.snapObjects = checked
+        }
+    }
+    Shortcut { sequence: "G"; onActivated: backend.snapGrid = !backend.snapGrid }
+    Shortcut { sequence: "S"; onActivated: backend.snapObjects = !backend.snapObjects }
     Shortcut { sequence: "V"; onActivated: root.activeTool = -1 }
     Shortcut { sequence: "R"; onActivated: root.activeTool = 0 }
     Shortcut { sequence: "E"; onActivated: root.activeTool = 1 }
@@ -417,6 +488,45 @@ ApplicationWindow {
                 save("", null)
             }
         }
+        // Drag a selection so it lands 1.5 px off a grid line and check it snaps onto it.
+        function snapScript() {
+            if (stage === 0) {
+                if (!idle()) return
+                backend.snapGrid = true
+                backend.snapObjects = false
+                backend.marquee(canvas.worldX(canvas.width * 0.25), canvas.worldY(canvas.height * 0.25),
+                                canvas.worldX(canvas.width * 0.55), canvas.worldY(canvas.height * 0.6), false, false)
+                backend.beginMove()
+                stage = 1
+            } else if (stage === 1) {
+                if (!idle() || !canvas.overlayActive) return
+                var g = backend.gridStep
+                var want = Math.round((backend.selX + 60) / g) * g
+                var dx = want - backend.selX + 1.5 / canvas.scale
+                tool.mode = 1; tool.dragging = true
+                backend.updateMove(dx, 37, false)
+                console.log("snapcheck grid=" + g + " asked dx=" + dx + " got dx=" + backend.mvDx
+                            + " guideX=" + backend.guideX + " hasGuideX=" + backend.hasGuideX)
+                tool.applyOverlay()
+                stage = 2
+            } else if (stage === 2) {
+                stage = 3
+                save("drag", function() {
+                    backend.commitMove(backend.mvDx, backend.mvDy)
+                    tool.dragging = false; tool.mode = -1
+                    tool.finishing = backend.busy
+                    if (!backend.busy) canvas.clearOverlay()
+                })
+            } else if (stage === 3) {
+                if (!idle() || canvas.overlayActive) return
+                var gg = backend.gridStep
+                console.log("snapcheck after drop: selX=" + backend.selX + " selX/grid=" + (backend.selX / gg)
+                            + " selY/grid=" + (backend.selY / gg) + " hasGuideX=" + backend.hasGuideX)
+                stage = 4
+                save("", null)
+            }
+        }
+
         // Draw a rectangle, an ellipse and a line, then undo them all.
         function drawScript() {
             var W = canvas.width, H = canvas.height
@@ -454,6 +564,7 @@ ApplicationWindow {
         function dragScript() {
             var kind = backend.screenshotDrag()
             if (kind === "draw") { drawScript(); return }
+            if (kind === "snap") { snapScript(); return }
             var xform = kind === "scale" || kind === "rotate"
             if (stage === 0) {                       // wait for the first full render, then select
                 quiet = idle() ? quiet + 1 : 0
