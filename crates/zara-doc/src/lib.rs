@@ -15,6 +15,7 @@ pub mod pen;
 mod scene;
 mod selection;
 pub mod snap;
+pub mod svg;
 pub mod tools;
 
 pub use command::{Command, Editor, SubTree};

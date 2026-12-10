@@ -119,6 +119,14 @@ fn main() {
     let loaded = Document::load(&bytes[..]).unwrap();
     check(&format!("load {n}-object file"), ms(t), 1000.0);
     assert_eq!(loaded.len(), ed.doc.len());
+    // SVG export has no budget in the plan; report it so regressions are visible.
+    let t = Instant::now();
+    let svg = zara_doc::svg::to_svg(&ed.doc);
+    println!(
+        "  svg export of {n} objects: {:.0} ms, {:.1} MB",
+        ms(t),
+        svg.len() as f64 / 1e6
+    );
 
     // Hit tests.
     println!("hit test (2,000 random clicks):");

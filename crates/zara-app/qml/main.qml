@@ -85,6 +85,18 @@ ApplicationWindow {
         onAccepted: root.openPath(root.urlToPath(selectedFile))
     }
     FileDialog {
+        id: exportDialog
+        title: "Export as SVG"
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["SVG images (*.svg)", "All files (*)"]
+        onAccepted: {
+            var p = root.urlToPath(selectedFile)
+            if (!/\.[^\/]+$/.test(p)) p += ".svg"
+            var err = backend.exportSvg(p)
+            if (err !== "") root.showError(err)
+        }
+    }
+    FileDialog {
         id: saveDialog
         title: "Save As"
         fileMode: FileDialog.SaveFile
@@ -124,6 +136,7 @@ ApplicationWindow {
     Action { id: actOpen; text: "&Open…"; shortcut: StandardKey.Open; onTriggered: root.confirmDiscard(function() { openDialog.open() }) }
     Action { id: actSave; text: "&Save"; shortcut: StandardKey.Save; onTriggered: root.save() }
     Action { id: actSaveAs; text: "Save &As…"; shortcut: StandardKey.SaveAs; onTriggered: saveDialog.open() }
+    Action { id: actExportSvg; text: "Export as &SVG…"; shortcut: "Ctrl+Shift+E"; onTriggered: exportDialog.open() }
     Action { id: actQuit; text: "&Quit"; shortcut: StandardKey.Quit; onTriggered: root.close() }
 
     Action { id: actUndo; text: "&Undo"; shortcut: StandardKey.Undo; enabled: backend.canUndo && !tool.dragging; onTriggered: backend.undo() }
@@ -182,6 +195,8 @@ ApplicationWindow {
             MenuSeparator {}
             MenuItem { action: actSave }
             MenuItem { action: actSaveAs }
+            MenuSeparator {}
+            MenuItem { action: actExportSvg }
             MenuSeparator {}
             MenuItem { action: actQuit }
         }
@@ -918,6 +933,33 @@ ApplicationWindow {
             }
         }
 
+        // SVG export: draw a few shapes, export, and report the result. The file is checked
+        // outside (see the README); exporting must not touch the modified state or file name.
+        function svgScript() {
+            if (!idle()) return
+            function X(f) { return canvas.worldX(canvas.width * f) }
+            function Y(f) { return canvas.worldY(canvas.height * f) }
+            if (stage === 0) {
+                backend.newDocument()
+                backend.createShape(0, X(0.1), Y(0.2), X(0.4), Y(0.6), 0)
+                backend.createShape(1, X(0.5), Y(0.3), X(0.9), Y(0.8), 0)
+                stage = 1
+            } else if (stage === 1) {
+                var path = backend.screenshotPath().replace(/\.png$/, "") + ".svg"
+                var modified = backend.modified, file = backend.filePath
+                var err = backend.exportSvg(path)
+                console.log("svgcheck export: error='" + err + "' path=" + path)
+                console.log("svgcheck state: modified " + modified + " -> " + backend.modified
+                            + ", file '" + file + "' -> '" + backend.filePath + "'")
+                console.log("svgcheck bad path: error='" + backend.exportSvg("/nonexistent-dir/x.svg") + "'")
+                backend.undo(); backend.undo()
+                stage = 2
+            } else if (stage === 2) {
+                stage = 3
+                save("end", null)
+            }
+        }
+
         // Path commands: convert shapes to paths, join, reverse and break, each undone.
         function pathsScript() {
             if (!idle()) return
@@ -1361,6 +1403,7 @@ ApplicationWindow {
             if (kind === "node") { nodeScript(); return }
             if (kind === "bool") { boolScript(); return }
             if (kind === "paths") { pathsScript(); return }
+            if (kind === "svg") { svgScript(); return }
             var xform = kind === "scale" || kind === "rotate"
             if (stage === 0) {                       // wait for the first full render, then select
                 quiet = idle() ? quiet + 1 : 0
