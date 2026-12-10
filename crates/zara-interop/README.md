@@ -1,6 +1,6 @@
 # zara-interop
 
-Interchange with other formats. Today: SVG import (`import_svg`), built on
+Interchange with other formats. Today: SVG import and PNG export (`import_svg`), built on
 [usvg](https://crates.io/crates/usvg), which parses the file and resolves CSS, units, `use`,
 inheritance, `viewBox` and `preserveAspectRatio` before Zara maps the result onto the document.
 
@@ -51,3 +51,22 @@ in a **single undo step**.
   (`0` = every file). On the 982 icons of a GNOME system: 951 match (96.8%), 0 fail to import,
   and each of the 29 that differ uses a feature from the table above (nearly all clip paths or
   masks). No difference is unexplained.
+
+## PNG export
+
+`export_png(doc, &PngOptions { dpi, background, area }, writer)` renders with the same tile
+renderer as the canvas, so the file matches the screen. Document units are CSS pixels (96 per
+inch), so `dpi / 96` is the scale; the density is stored in the file (pHYs).
+
+- **Area:** everything visible, strokes included and rounded out to whole units, or any
+  rectangle (the app uses the selection's bounds for "Selection only").
+- **Background:** white, a colour, or transparent (straight alpha, 8-bit RGBA; opaque exports
+  are RGB).
+- **Memory and speed:** the image is rendered one strip of tiles at a time across all cores and
+  streamed into the encoder, so memory is one strip (width x 256 px), not the image. A
+  4000 x 3000 export of a small drawing takes about 0.3 s on the reference laptop. The limit is
+  32,768 px on a side (`PngError::TooLarge`); dpi must be 1 to 4800.
+- **Tested** against resvg at 96, 150 and 288 dpi (multi-tile, uneven edges: 15 to 155 of
+  120k to 1M drawn pixels differ, all anti-aliasing), an area equals the same region of the
+  full export pixel for pixel, translucent art over a transparent or coloured background,
+  hidden objects excluded, and refused requests write nothing.
