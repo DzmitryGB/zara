@@ -11,6 +11,7 @@ use std::time::Instant;
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use zara_doc::handles::{self, DragOpts, Handle};
 use zara_doc::kurbo::{Affine, Point, Rect as KRect};
+use zara_doc::nodes::{NodeHit, NodePath, NodeRef, Side};
 use zara_doc::snap::{self, SnapConfig, Snapped};
 use zara_doc::tools::{self, ShapeOpts, ShapeTool};
 use zara_doc::{
@@ -76,6 +77,12 @@ pub mod qobject {
         /// Layers, topmost first, as JSON: `[{"id", "name", "visible", "count", "active"}]`.
         /// The pen path being drawn as SVG path data in world coordinates, including the
         /// rubber-band segment to the cursor. Empty when no path is open.
+        /// The path under the node tool as JSON, in world coordinates:
+        /// `{"subs": [{"closed": bool, "a": [[x, y, inX, inY, outX, outY, smooth], ...]}],
+        /// "sel": [subpath, index] | null}`. Empty when the node tool has no path.
+        #[qproperty(QString, nodes_json, cxx_name = "nodesJson")]
+        #[qproperty(bool, node_selected, cxx_name = "nodeSelected")]
+        #[qproperty(bool, node_smooth, cxx_name = "nodeSmooth")]
         #[qproperty(QString, pen_svg, cxx_name = "penSvg")]
         /// Its anchors for drawing markers: `[[x, y, inX, inY, outX, outY], ...]` (absolute).
         #[qproperty(QString, pen_anchors, cxx_name = "penAnchors")]
@@ -279,6 +286,37 @@ pub mod qobject {
         #[cxx_name = "penBackspace"]
         fn pen_backspace(self: Pin<&mut Backend>);
 
+        /// Node tool. `nodePress` returns what it grabbed: 1 an anchor, 2 a handle, 3 a new
+        /// anchor inserted on a segment (Alt held in `flags`), 4 a path selected for
+        /// editing, 0 nothing. `nodeDrag` then moves the grabbed anchor or handle (Alt in
+        /// `flags` drags one handle of a smooth anchor on its own); `nodeRelease` ends it.
+        #[qinvokable]
+        #[cxx_name = "nodePress"]
+        fn node_press(self: Pin<&mut Backend>, x: f64, y: f64, tol: f64, flags: i32) -> i32;
+
+        #[qinvokable]
+        #[cxx_name = "nodeDrag"]
+        fn node_drag(self: Pin<&mut Backend>, x: f64, y: f64, flags: i32);
+
+        #[qinvokable]
+        #[cxx_name = "nodeRelease"]
+        fn node_release(self: Pin<&mut Backend>);
+
+        /// Delete the selected anchor.
+        #[qinvokable]
+        #[cxx_name = "nodeDelete"]
+        fn node_delete(self: Pin<&mut Backend>);
+
+        /// Turn the selected anchor from smooth to corner or back.
+        #[qinvokable]
+        #[cxx_name = "nodeToggleSmooth"]
+        fn node_toggle_smooth(self: Pin<&mut Backend>);
+
+        /// Leave node editing (the node tool was deselected).
+        #[qinvokable]
+        #[cxx_name = "nodeExit"]
+        fn node_exit(self: Pin<&mut Backend>);
+
         /// Add an empty layer on top and make it the layer new shapes go on.
         #[qinvokable]
         #[cxx_name = "addLayer"]
@@ -473,6 +511,14 @@ pub struct BackendRust {
     pv_y0: f64,
     pv_x1: f64,
     pv_y1: f64,
+    nodes_json: QString,
+    node_selected: bool,
+    node_smooth: bool,
+    /// The path the node tool is editing, its selected anchor, and what a drag grabbed.
+    node_obj: Option<zara_doc::ObjId>,
+    node_sel: Option<NodeRef>,
+    node_grab: Option<NodeGrab>,
+    node_last: Point,
     pen_svg: QString,
     pen_anchors: QString,
     pen_closable: bool,
@@ -575,6 +621,13 @@ fn tile_world_rect(key: &TileKey) -> KRect {
     )
 }
 
+/// What a node-tool drag has hold of.
+#[derive(Clone, Copy)]
+enum NodeGrab {
+    Anchor(NodeRef),
+    Handle(NodeRef, Side),
+}
+
 /// What the QML side shows about the document; applied through the property setters.
 struct Snapshot {
     objects: i32,
@@ -585,6 +638,7 @@ struct Snapshot {
     modified: bool,
     style: Option<Style>,
     layers: String,
+    nodes: (String, bool, bool),
     busy: bool,
 }
 
@@ -612,6 +666,13 @@ impl Default for BackendRust {
             pv_y0: 0.0,
             pv_x1: 0.0,
             pv_y1: 0.0,
+            nodes_json: QString::default(),
+            node_selected: false,
+            node_smooth: false,
+            node_obj: None,
+            node_sel: None,
+            node_grab: None,
+            node_last: Point::ZERO,
             pen_svg: QString::default(),
             pen_anchors: QString::default(),
             pen_closable: false,
@@ -761,6 +822,7 @@ impl BackendRust {
             modified: ed.is_some_and(|e| e.state_id() != self.saved_state),
             style: ed.and_then(|e| e.doc.first_style(self.selection.ids())),
             layers: ed.map_or_else(|| "[]".to_string(), |e| self.layers_json_for(e)),
+            nodes: self.nodes_state(),
             busy: !self.inflight.is_empty(),
         }
     }
@@ -854,6 +916,153 @@ impl BackendRust {
             }
         }
         self.request_tiles();
+    }
+
+    /// The path the node tool edits, with its anchors and handles in world space, and the
+    /// transform that maps them back. `None` if the object is gone, isn't a path, or its
+    /// transform can't be inverted.
+    fn node_world(&self, id: zara_doc::ObjId) -> Option<(NodePath, Affine)> {
+        let ed = self.editor.as_ref()?;
+        let Kind::Path(bez) = &ed.doc.node(id)?.kind else {
+            return None;
+        };
+        let w = ed.doc.world_transform(id)?;
+        (w.determinant().abs() > 1e-12).then(|| (NodePath::from_bezpath(bez).transformed(w), w))
+    }
+
+    /// Change the edited path through `f` (working in world space), as an undoable edit.
+    /// `merge` folds a run of drag steps into one undo step. Returns whether `f` changed
+    /// anything.
+    fn edit_nodes(&mut self, merge: bool, f: impl FnOnce(&mut NodePath) -> bool) -> bool {
+        let Some(id) = self.node_obj else {
+            return false;
+        };
+        let Some((mut np, w)) = self.node_world(id) else {
+            return false;
+        };
+        if !f(&mut np) {
+            return false;
+        }
+        let local = np.transformed(w.inverse()).to_bezpath();
+        let Some(ed) = self.editor.as_mut() else {
+            return false;
+        };
+        let cmd = Command::SetKind {
+            id,
+            kind: Kind::Path(local),
+        };
+        let dirty = if merge {
+            let key = 0x6e6f_6465_u64 ^ id.0.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            ed.exec_merging(cmd, key)
+        } else {
+            ed.seal();
+            ed.exec(cmd)
+        };
+        let dirty = dirty.ok().flatten();
+        self.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+        true
+    }
+
+    /// What the node tool shows: the path as JSON, whether an anchor is selected, and
+    /// whether that anchor is smooth.
+    fn nodes_state(&self) -> (String, bool, bool) {
+        let none = (String::new(), false, false);
+        let Some((np, _)) = self.node_obj.and_then(|id| self.node_world(id)) else {
+            return none;
+        };
+        let sel = self.node_sel.filter(|n| np.anchor(*n).is_some());
+        let subs: Vec<_> = np
+            .subpaths
+            .iter()
+            .enumerate()
+            .map(|(sub, sp)| {
+                let anchors: Vec<_> = sp
+                    .anchors
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, a)| {
+                        let (i, o) = (a.control_in(), a.control_out());
+                        serde_json::json!([
+                            a.pos.x,
+                            a.pos.y,
+                            i.x,
+                            i.y,
+                            o.x,
+                            o.y,
+                            np.is_smooth(NodeRef { sub, idx })
+                        ])
+                    })
+                    .collect();
+                serde_json::json!({ "closed": sp.closed, "a": anchors })
+            })
+            .collect();
+        let json = serde_json::json!({
+            "subs": subs,
+            "sel": sel.map(|n| [n.sub, n.idx]),
+        });
+        (
+            json.to_string(),
+            sel.is_some(),
+            sel.is_some_and(|n| np.is_smooth(n)),
+        )
+    }
+
+    /// Handle a press under the node tool; see `node_press` for the return value.
+    fn node_press_at(&mut self, p: Point, tol: f64, flags: i32) -> i32 {
+        if let Some((np, _)) = self.node_obj.and_then(|id| self.node_world(id)) {
+            match np.hit(p, tol) {
+                Some(NodeHit::Handle(n, side)) => {
+                    self.node_sel = Some(n);
+                    self.node_grab = Some(NodeGrab::Handle(n, side));
+                    return 2;
+                }
+                Some(NodeHit::Anchor(n)) => {
+                    self.node_sel = Some(n);
+                    self.node_grab = Some(NodeGrab::Anchor(n));
+                    self.node_last = p;
+                    return 1;
+                }
+                None => {}
+            }
+            // Alt on a segment splits it and grabs the new anchor.
+            if flags & FLAG_FROM_CENTER != 0 {
+                if let Some(h) = np.nearest_segment(p).filter(|h| h.distance <= tol) {
+                    let mut added = None;
+                    if self.edit_nodes(false, |np| {
+                        added = np.insert_at(h.sub, h.seg, h.t);
+                        added.is_some()
+                    }) {
+                        self.node_sel = added;
+                        self.node_grab = added.map(NodeGrab::Anchor);
+                        self.node_last = p;
+                        return 3;
+                    }
+                }
+            }
+        }
+        // Otherwise pick the object under the cursor.
+        let hit = self
+            .editor
+            .as_ref()
+            .and_then(|e| e.doc.hit_test(p, tol).map(|id| (id, e.doc.node(id))))
+            .map(|(id, n)| (id, n.is_some_and(|n| matches!(n.kind, Kind::Path(_)))));
+        self.node_sel = None;
+        match hit {
+            Some((id, is_path)) => {
+                self.selection.set(&[id]);
+                self.node_obj = is_path.then_some(id);
+                if is_path {
+                    4
+                } else {
+                    0
+                }
+            }
+            None => {
+                self.node_obj = None;
+                self.selection.clear();
+                0
+            }
+        }
     }
 
     /// The layer new shapes go on: the chosen one if it still exists, else the top layer.
@@ -1353,6 +1562,88 @@ impl qobject::Backend {
         self.pen_refresh(None, 0.0);
     }
 
+    pub fn node_press(mut self: Pin<&mut Self>, x: f64, y: f64, tol: f64, flags: i32) -> i32 {
+        let r = {
+            let this = self.as_mut().rust_mut().get_mut();
+            this.node_grab = None;
+            this.seal_history();
+            this.node_press_at(Point::new(x, y), tol, flags)
+        };
+        self.sync();
+        r
+    }
+
+    pub fn node_drag(mut self: Pin<&mut Self>, x: f64, y: f64, flags: i32) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            let p = Point::new(x, y);
+            match this.node_grab {
+                Some(NodeGrab::Anchor(n)) => {
+                    let d = p - this.node_last;
+                    this.node_last = p;
+                    this.edit_nodes(true, |np| {
+                        np.move_anchor(n, d);
+                        true
+                    });
+                }
+                Some(NodeGrab::Handle(n, side)) => {
+                    let independent = flags & FLAG_FROM_CENTER != 0;
+                    this.edit_nodes(true, |np| {
+                        np.set_handle(n, side, p, independent);
+                        true
+                    });
+                }
+                None => {}
+            }
+        }
+        self.sync();
+    }
+
+    pub fn node_release(mut self: Pin<&mut Self>) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            this.node_grab = None;
+            this.seal_history();
+        }
+        self.sync();
+    }
+
+    pub fn node_delete(mut self: Pin<&mut Self>) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            if let Some(n) = this.node_sel {
+                if this.edit_nodes(false, |np| np.delete_anchor(n)) {
+                    this.node_sel = None;
+                }
+            }
+        }
+        self.sync();
+    }
+
+    pub fn node_toggle_smooth(mut self: Pin<&mut Self>) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            if let Some(n) = this.node_sel {
+                this.edit_nodes(false, |np| {
+                    let smooth = np.is_smooth(n);
+                    np.set_smooth(n, !smooth);
+                    true
+                });
+            }
+        }
+        self.sync();
+    }
+
+    pub fn node_exit(mut self: Pin<&mut Self>) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            this.node_obj = None;
+            this.node_sel = None;
+            this.node_grab = None;
+        }
+        self.sync();
+    }
+
     pub fn add_layer(mut self: Pin<&mut Self>) {
         {
             let this = self.as_mut().rust_mut().get_mut();
@@ -1517,6 +1808,10 @@ impl qobject::Backend {
         self.as_mut().set_modified(snap.modified);
         self.as_mut()
             .set_layers_json(QString::from(snap.layers.as_str()));
+        self.as_mut()
+            .set_nodes_json(QString::from(snap.nodes.0.as_str()));
+        self.as_mut().set_node_selected(snap.nodes.1);
+        self.as_mut().set_node_smooth(snap.nodes.2);
         // The panel shows the first shape's style; with nothing selected it keeps the last.
         if let Some(st) = &snap.style {
             let (fill, fill_on) = match &st.fill {

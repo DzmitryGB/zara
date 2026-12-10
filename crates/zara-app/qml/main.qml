@@ -15,8 +15,14 @@ ApplicationWindow {
 
     // The active tool: -1 select, 0 rectangle, 1 ellipse, 2 line, 3 hand, 4 zoom.
     property int activeTool: -1
+    // Delete removes the selected objects, except while the node tool has an anchor selected
+    // (it removes that) or the pen has a path half drawn (Backspace removes its last anchor).
+    readonly property bool deleteObjects: backend.selectionCount > 0 && !(activeTool === 6 && backend.nodeSelected)
     // Leaving the pen tool with a path half drawn keeps what was drawn.
-    onActiveToolChanged: if (activeTool !== 5 && backend.penSvg !== "") backend.penFinish()
+    onActiveToolChanged: {
+        if (activeTool !== 5 && backend.penSvg !== "") backend.penFinish()
+        if (activeTool !== 6) backend.nodeExit()
+    }
     // Space held: the hand tool, whatever tool is active.
     property bool spaceDown: false
 
@@ -122,7 +128,7 @@ ApplicationWindow {
 
     Action { id: actUndo; text: "&Undo"; shortcut: StandardKey.Undo; enabled: backend.canUndo && !tool.dragging; onTriggered: backend.undo() }
     Action { id: actRedo; text: "&Redo"; shortcut: StandardKey.Redo; enabled: backend.canRedo && !tool.dragging; onTriggered: backend.redo() }
-    Action { id: actDelete; text: "&Delete"; shortcut: StandardKey.Delete; enabled: backend.selectionCount > 0; onTriggered: backend.deleteSelection() }
+    Action { id: actDelete; text: "&Delete"; shortcut: StandardKey.Delete; enabled: root.deleteObjects; onTriggered: backend.deleteSelection() }
     Action { id: actSelectAll; text: "Select &All"; shortcut: StandardKey.SelectAll; onTriggered: backend.selectAll() }
     Action { id: actSelectNone; text: "Select &None"; onTriggered: backend.clearSelection() }
 
@@ -135,7 +141,7 @@ ApplicationWindow {
     Action { id: actObjSnap; text: "Snap to &Objects"; shortcut: "S"; checkable: true; checked: backend.snapObjects; onTriggered: backend.snapObjects = checked }
 
     // Extra key bindings for actions above.
-    Shortcut { sequences: ["Backspace"]; enabled: backend.selectionCount > 0; onActivated: backend.deleteSelection() }
+    Shortcut { sequences: ["Backspace"]; enabled: root.deleteObjects && backend.penSvg === ""; onActivated: backend.deleteSelection() }
     Shortcut { sequences: ["Ctrl+Y"]; enabled: backend.canRedo && !tool.dragging; onActivated: backend.redo() }
     Shortcut { sequences: ["Ctrl+="]; onActivated: actZoomIn.trigger() }
 
@@ -238,7 +244,7 @@ ApplicationWindow {
                 default: return Qt.ArrowCursor
                 }
             }
-            // -1 = idle, 0 = rubber band, 1 = move, 2 = scale or rotate handle, 3 = drawing a shape, 4 = hand pan, 5 = zoom, 6 = pen
+            // -1 = idle, 0 = rubber band, 1 = move, 2 = scale or rotate handle, 3 = drawing a shape, 4 = hand pan, 5 = zoom, 6 = pen, 7 = node editing
             property int mode: -1
             property int handle: -1             // handle being dragged (0-7 scale, 8 rotate)
             property int hoverHandle: -1
@@ -293,6 +299,11 @@ ApplicationWindow {
                 forceActiveFocus()
                 if (toolNow === 3) { mode = 4; return }     // hand: drag pans
                 if (toolNow === 4) { mode = 5; return }     // zoom: click zooms, drag zooms to a box
+                if (toolNow === 6) {                        // node tool: pick a path, grab a node or handle
+                    mode = 7
+                    backend.nodePress(canvas.worldX(m.x), canvas.worldY(m.y), worldTol(), flagsOf(m.modifiers))
+                    return
+                }
                 if (toolNow === 5) {                        // pen: click adds a corner, drag pulls out handles
                     mode = 6
                     var closed = backend.penPress(canvas.worldX(m.x), canvas.worldY(m.y), worldTol())
@@ -325,6 +336,13 @@ ApplicationWindow {
                     if (!dragging && Math.hypot(m.x - startX, m.y - startY) < 3) return   // still a click
                     dragging = true
                     backend.penDrag(canvas.worldX(m.x), canvas.worldY(m.y))
+                    return
+                }
+                if (mode === 7) {
+                    if (!dragging && Math.hypot(m.x - startX, m.y - startY) < 3) return   // still a click
+                    dragging = true
+                    // Alt: drag one handle of a smooth anchor on its own.
+                    backend.nodeDrag(canvas.worldX(m.x), canvas.worldY(m.y), flagsOf(m.modifiers))
                     return
                 }
                 if (mode === 4) {
@@ -366,6 +384,8 @@ ApplicationWindow {
             onReleased: (m) => {
                 if (mode === 6) {
                     backend.penRelease()
+                } else if (mode === 7) {
+                    backend.nodeRelease()
                 } else if ((mode === 1 || mode === 2) && dragging) {
                     if (mode === 1) {
                         backend.commitMove(backend.mvDx, backend.mvDy)
@@ -466,7 +486,7 @@ ApplicationWindow {
         Rectangle {
             id: selBox
             readonly property bool previewing: canvas.overlayActive
-            visible: backend.selectionCount > 0 && backend.selW >= 0
+            visible: backend.selectionCount > 0 && backend.selW >= 0 && root.activeTool !== 6
             x: backend.selX * canvas.scale - canvas.panX / canvas.dpr
             y: backend.selY * canvas.scale - canvas.panY / canvas.dpr
             width: backend.selW * canvas.scale
@@ -498,7 +518,7 @@ ApplicationWindow {
                 readonly property real by: backend.selY * canvas.scale - canvas.panY / canvas.dpr
                 readonly property real bw: backend.selW * canvas.scale
                 readonly property real bh: backend.selH * canvas.scale
-                visible: backend.selectionCount > 0 && !canvas.overlayActive && !tool.dragging
+                visible: backend.selectionCount > 0 && !canvas.overlayActive && !tool.dragging && root.activeTool !== 6
                 x: index < 8 ? bx + fx[index] * bw : bx + bw / 2
                 y: index < 8 ? by + fy[index] * bh : by - tool.handleGap
                 Rectangle {
@@ -625,6 +645,60 @@ ApplicationWindow {
             }
         }
 
+        // Node editing: handle lines, handles and anchors of the path being edited.
+        Item {
+            id: nodes
+            anchors.fill: parent
+            visible: root.activeTool === 6 && backend.nodesJson !== ""
+            readonly property real s: canvas.scale
+            readonly property real ox: canvas.panX / canvas.dpr
+            readonly property real oy: canvas.panY / canvas.dpr
+            readonly property var info: backend.nodesJson === "" ? ({ subs: [], sel: null }) : JSON.parse(backend.nodesJson)
+
+            Repeater {
+                model: nodes.info.subs
+                delegate: Item {
+                    required property var modelData
+                    required property int index
+                    readonly property int sub: index
+                    Repeater {
+                        model: modelData.a
+                        delegate: Item {
+                            required property var modelData
+                            required property int index
+                            readonly property bool selected: nodes.info.sel !== null && nodes.info.sel[0] === sub && nodes.info.sel[1] === index
+                            readonly property real ax: modelData[0] * nodes.s - nodes.ox
+                            readonly property real ay: modelData[1] * nodes.s - nodes.oy
+                            readonly property real ix: modelData[2] * nodes.s - nodes.ox
+                            readonly property real iy: modelData[3] * nodes.s - nodes.oy
+                            readonly property real ex: modelData[4] * nodes.s - nodes.ox
+                            readonly property real ey: modelData[5] * nodes.s - nodes.oy
+                            readonly property bool hasIn: Math.abs(ix - ax) + Math.abs(iy - ay) > 0.5
+                            readonly property bool hasOut: Math.abs(ex - ax) + Math.abs(ey - ay) > 0.5
+                            Shape {
+                                visible: hasIn || hasOut
+                                ShapePath {
+                                    strokeColor: "#6080b0"; strokeWidth: 1; fillColor: "transparent"
+                                    startX: hasIn ? ix : ax; startY: hasIn ? iy : ay
+                                    PathLine { x: ax; y: ay }
+                                    PathLine { x: hasOut ? ex : ax; y: hasOut ? ey : ay }
+                                }
+                            }
+                            Rectangle { visible: hasIn; x: ix - 4; y: iy - 4; width: 8; height: 8; radius: 4; color: "white"; border.color: "#2979ff"; border.width: 1.5 }
+                            Rectangle { visible: hasOut; x: ex - 4; y: ey - 4; width: 8; height: 8; radius: 4; color: "white"; border.color: "#2979ff"; border.width: 1.5 }
+                            // Squares are corners, circles are smooth anchors; the selected one is filled.
+                            Rectangle {
+                                x: ax - 5; y: ay - 5; width: 10; height: 10
+                                radius: modelData[6] ? 5 : 0
+                                color: selected ? "#2979ff" : "white"
+                                border.color: "#2979ff"; border.width: 1.5
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Rubber band.
         Rectangle {
             visible: (tool.mode === 0 || tool.mode === 5) && tool.dragging
@@ -651,6 +725,7 @@ ApplicationWindow {
                 { name: "Ellipse", tool: 1, key: "E" },
                 { name: "Line", tool: 2, key: "L" },
                 { name: "Pen", tool: 5, key: "P" },
+                { name: "Node", tool: 6, key: "A" },
                 { name: "Hand", tool: 3, key: "H" },
                 { name: "Zoom", tool: 4, key: "Z" }
             ]
@@ -675,6 +750,9 @@ ApplicationWindow {
     Shortcut { sequence: "E"; onActivated: root.activeTool = 1 }
     Shortcut { sequence: "L"; onActivated: root.activeTool = 2 }
     Shortcut { sequence: "P"; onActivated: root.activeTool = 5 }
+    Shortcut { sequence: "A"; onActivated: root.activeTool = 6 }
+    Shortcut { sequence: "C"; enabled: root.activeTool === 6 && backend.nodeSelected; onActivated: backend.nodeToggleSmooth() }
+    Shortcut { sequences: ["Delete", "Backspace"]; enabled: root.activeTool === 6 && backend.nodeSelected; onActivated: backend.nodeDelete() }
     Shortcut { sequences: ["Return", "Enter"]; enabled: backend.penSvg !== ""; onActivated: backend.penFinish() }
     Shortcut { sequence: "Backspace"; enabled: backend.penSvg !== ""; onActivated: backend.penBackspace() }
     Shortcut { sequence: "H"; onActivated: root.activeTool = 3 }
@@ -745,6 +823,83 @@ ApplicationWindow {
                 save("", null)
             }
         }
+        // Node editing: draw a closed four-corner path with the pen, then with the node tool
+        // drag a corner, split a segment (Alt), smooth the new anchor, drag one of its handles
+        // and delete a corner; finally undo everything and check the frame is as it started.
+        function nodeScript() {
+            if (!idle()) return
+            function X(f) { return canvas.worldX(canvas.width * f) }
+            function Y(f) { return canvas.worldY(canvas.height * f) }
+            function data() { return JSON.parse(backend.nodesJson) }
+            function a(i) { return data().subs[0].a[i] }
+            function count() { return data().subs[0].a.length }
+            var tol = 7 / canvas.scale
+            if (stage === 0) {
+                stage = 1
+                save("before", null, true)
+            } else if (stage === 1) {
+                root.activeTool = 5
+                backend.penPress(X(0.25), Y(0.7), tol); backend.penRelease()
+                backend.penPress(X(0.25), Y(0.3), tol); backend.penRelease()
+                backend.penPress(X(0.75), Y(0.3), tol); backend.penRelease()
+                backend.penPress(X(0.75), Y(0.7), tol); backend.penRelease()
+                backend.penPress(X(0.25), Y(0.7), tol)          // close on the first anchor
+                root.activeTool = 6                             // the new path is selected
+                var r = backend.nodePress(X(0.5), Y(0.5), tol, 0) // click inside: pick it for editing
+                backend.nodeRelease()
+                console.log("nodecheck picked: result=" + r + " nodes=" + count())
+                stage = 2
+            } else if (stage === 2) {
+                // Drag corner 1 (top left) up and left.
+                var p = a(1)
+                var r1 = backend.nodePress(p[0], p[1], tol, 0)
+                backend.nodeDrag(p[0] - 40 / canvas.scale, p[1] - 30 / canvas.scale, 0)
+                backend.nodeDrag(p[0] - 90 / canvas.scale, p[1] - 60 / canvas.scale, 0)
+                backend.nodeRelease()
+                var q1 = a(1)
+                console.log("nodecheck moved: grabbed=" + r1 + " dx=" + ((q1[0] - p[0]) * canvas.scale).toFixed(1)
+                            + "px dy=" + ((q1[1] - p[1]) * canvas.scale).toFixed(1) + "px")
+                // Alt+click the top edge (between corners 1 and 2) to split it.
+                var m = [(a(1)[0] + a(2)[0]) / 2, (a(1)[1] + a(2)[1]) / 2]
+                var r2 = backend.nodePress(m[0], m[1], tol, 2)
+                backend.nodeRelease()
+                console.log("nodecheck split: result=" + r2 + " nodes=" + count() + " selSmooth=" + backend.nodeSmooth)
+                stage = 3
+            } else if (stage === 3) {
+                backend.nodeToggleSmooth()
+                var s = a(2)
+                console.log("nodecheck smoothed new anchor: smooth=" + backend.nodeSmooth + " hasHandles="
+                            + (Math.abs(s[4] - s[0]) > 1e-6))
+                // Drag its outgoing handle down: the incoming one must stay in line (mirrored direction).
+                var r3 = backend.nodePress(s[4], s[5], tol, 0)
+                backend.nodeDrag(s[4], s[5] + 80 / canvas.scale, 0)
+                backend.nodeRelease()
+                var t = a(2)
+                var cross = (t[2] - t[0]) * (t[5] - t[1]) - (t[3] - t[1]) * (t[4] - t[0])
+                console.log("nodecheck handle: grabbed=" + r3 + " collinear=" + (Math.abs(cross) < 1e-6 * Math.hypot(t[4] - t[0], t[5] - t[1]) * Math.hypot(t[2] - t[0], t[3] - t[1]) + 1e-6)
+                            + " smooth=" + backend.nodeSmooth)
+                stage = 4
+            } else if (stage === 4) {
+                stage = 5
+                save("edited", function() {
+                    // Delete corner 0 (bottom left).
+                    var z = a(0)
+                    backend.nodePress(z[0], z[1], tol, 0); backend.nodeRelease()
+                    backend.nodeDelete()
+                    console.log("nodecheck deleted: nodes=" + count() + " selected=" + backend.nodeSelected)
+                })
+            } else if (stage === 5) {
+                stage = 6
+                save("deleted", function() {
+                    for (var i = 0; i < 6; i++) backend.undo()      // commit, move, split, smooth, handle, delete
+                    console.log("nodecheck after 6 undos: objects=" + backend.objectCount + " modified=" + backend.modified)
+                })
+            } else if (stage === 6) {
+                stage = 7
+                save("undone", null)
+            }
+        }
+
         // Pen: click a corner, click-drag a smooth anchor, click a third, hover, then close on
         // the first anchor. Checks the preview, the committed shape, and that undo removes it.
         function penScript() {
@@ -1023,6 +1178,7 @@ ApplicationWindow {
             if (kind === "style") { styleScript(); return }
             if (kind === "layers") { layersScript(); return }
             if (kind === "pen") { penScript(); return }
+            if (kind === "node") { nodeScript(); return }
             var xform = kind === "scale" || kind === "rotate"
             if (stage === 0) {                       // wait for the first full render, then select
                 quiet = idle() ? quiet + 1 : 0
