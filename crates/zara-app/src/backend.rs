@@ -400,6 +400,24 @@ pub mod qobject {
         #[cxx_name = "importSvg"]
         fn import_svg(self: Pin<&mut Backend>, path: &QString) -> QString;
 
+        /// The size an PNG export would have, as "W x H px" (or an explanation why it can't be
+        /// exported). `dpi` is dots per inch (96 = one pixel per unit).
+        #[qinvokable]
+        #[cxx_name = "pngSize"]
+        fn png_size(self: &Backend, dpi: f64, selection_only: bool) -> QString;
+
+        /// Export the document (or just the area of the selection) as a PNG. Returns an error
+        /// message, or an empty string on success. The document is unchanged.
+        #[qinvokable]
+        #[cxx_name = "exportPng"]
+        fn export_png(
+            self: Pin<&mut Backend>,
+            path: &QString,
+            dpi: f64,
+            transparent: bool,
+            selection_only: bool,
+        ) -> QString;
+
         /// Export the visible document as SVG to `path`. Returns an error message, or an empty
         /// string on success. The document, its file name and its modified state are unchanged.
         #[qinvokable]
@@ -1968,6 +1986,74 @@ impl qobject::Backend {
                 QString::default()
             }
             Err(e) => QString::from(e),
+        }
+    }
+
+    /// The area a PNG export covers: the selection's bounds or everything visible.
+    fn png_area(&self, selection_only: bool) -> Option<zara_doc::kurbo::Rect> {
+        let ed = self.editor.as_ref()?;
+        if selection_only && !self.selection.is_empty() {
+            self.selection
+                .ids()
+                .iter()
+                .filter_map(|id| ed.doc.subtree_bounds(*id))
+                .reduce(|a, b| a.union(b))
+                .map(|b| {
+                    zara_doc::kurbo::Rect::new(b.x0.floor(), b.y0.floor(), b.x1.ceil(), b.y1.ceil())
+                })
+        } else {
+            zara_interop::content_area(&ed.doc)
+        }
+    }
+
+    pub fn png_size(&self, dpi: f64, selection_only: bool) -> QString {
+        let Some(area) = self.png_area(selection_only) else {
+            return QString::from("Nothing to export");
+        };
+        match zara_interop::pixel_size(area, dpi) {
+            Ok((w, h)) => QString::from(format!("{w} × {h} px")),
+            Err(e) => QString::from(e.to_string()),
+        }
+    }
+
+    pub fn export_png(
+        self: Pin<&mut Self>,
+        path: &QString,
+        dpi: f64,
+        transparent: bool,
+        selection_only: bool,
+    ) -> QString {
+        let Some(ed) = self.editor.as_ref() else {
+            return QString::from("Nothing to export");
+        };
+        let Some(area) = self.png_area(selection_only) else {
+            return QString::from("There is nothing visible to export");
+        };
+        let opts = zara_interop::PngOptions {
+            dpi,
+            background: if transparent {
+                zara_interop::Background::Transparent
+            } else {
+                zara_interop::Background::White
+            },
+            area: Some(area),
+        };
+        let p = String::from(path);
+        // Beside the target, then renamed: a failure never leaves half a file behind.
+        let tmp = format!("{p}.tmp");
+        let result = std::fs::File::create(&tmp)
+            .map_err(|e| e.to_string())
+            .and_then(|f| {
+                zara_interop::export_png(&ed.doc, &opts, std::io::BufWriter::new(f))
+                    .map_err(|e| e.to_string())
+            })
+            .and_then(|_| std::fs::rename(&tmp, &p).map_err(|e| e.to_string()));
+        match result {
+            Ok(()) => QString::default(),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                QString::from(e)
+            }
         }
     }
 

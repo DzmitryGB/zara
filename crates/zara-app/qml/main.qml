@@ -148,6 +148,68 @@ ApplicationWindow {
         Label { text: root.errorText; wrapMode: Text.Wrap; width: 360 }
     }
 
+    // PNG export: pick the resolution and background first, then where to save.
+    Dialog {
+        id: pngOptions
+        title: "Export as PNG"
+        modal: true
+        anchors.centerIn: parent
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        property real dpi: 96
+        property bool selOnly: false
+        onAboutToShow: { selOnly = false; selectionBox.checked = false; dpiBox.currentIndex = 0 }
+        onAccepted: pngDialog.open()
+        ColumnLayout {
+            spacing: 10
+            RowLayout {
+                Label { text: "Resolution" }
+                ComboBox {
+                    id: dpiBox
+                    model: ["96 dpi (1 px per unit)", "192 dpi (2x)", "300 dpi (print)", "600 dpi", "Custom"]
+                    onActivated: {
+                        var v = [96, 192, 300, 600]
+                        if (currentIndex < 4) { pngOptions.dpi = v[currentIndex]; customDpi.text = v[currentIndex] }
+                    }
+                    Component.onCompleted: pngOptions.dpi = 96
+                }
+                TextField {
+                    id: customDpi
+                    text: "96"
+                    implicitWidth: 64
+                    validator: DoubleValidator { bottom: 1; top: 4800 }
+                    onTextEdited: {
+                        var v = parseFloat(text)
+                        if (!isNaN(v)) { pngOptions.dpi = v; dpiBox.currentIndex = 4 }
+                    }
+                }
+                Label { text: "dpi" }
+            }
+            CheckBox { id: transparentBox; text: "Transparent background" }
+            CheckBox {
+                id: selectionBox
+                text: "Selection only"
+                enabled: backend.selectionCount > 0
+                onToggled: pngOptions.selOnly = checked
+            }
+            Label {
+                text: backend.pngSize(pngOptions.dpi, pngOptions.selOnly && backend.selectionCount > 0)
+                color: "#555"
+            }
+        }
+    }
+    FileDialog {
+        id: pngDialog
+        title: "Export as PNG"
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["PNG images (*.png)", "All files (*)"]
+        onAccepted: {
+            var p = root.urlToPath(selectedFile)
+            if (!/\.[^\/]+$/.test(p)) p += ".png"
+            var err = backend.exportPng(p, pngOptions.dpi, transparentBox.checked,
+                                        pngOptions.selOnly && backend.selectionCount > 0)
+            if (err !== "") root.showError(err)
+        }
+    }
     Dialog {
         id: importDialog
         title: "Imported with differences"
@@ -177,6 +239,7 @@ ApplicationWindow {
     Action { id: actSave; text: "&Save"; shortcut: StandardKey.Save; onTriggered: root.save() }
     Action { id: actSaveAs; text: "Save &As…"; shortcut: StandardKey.SaveAs; onTriggered: saveDialog.open() }
     Action { id: actImportSvg; text: "&Import SVG…"; shortcut: "Ctrl+I"; onTriggered: importSvgDialog.open() }
+    Action { id: actExportPng; text: "Export as &PNG…"; shortcut: "Ctrl+Shift+P"; onTriggered: pngOptions.open() }
     Action { id: actExportSvg; text: "Export as &SVG…"; shortcut: "Ctrl+Shift+E"; onTriggered: exportDialog.open() }
     Action { id: actQuit; text: "&Quit"; shortcut: StandardKey.Quit; onTriggered: root.close() }
 
@@ -238,6 +301,7 @@ ApplicationWindow {
             MenuItem { action: actSaveAs }
             MenuSeparator {}
             MenuItem { action: actImportSvg }
+            MenuItem { action: actExportPng }
             MenuItem { action: actExportSvg }
             MenuSeparator {}
             MenuItem { action: actQuit }
@@ -1238,6 +1302,39 @@ ApplicationWindow {
             }
         }
 
+        // PNG export: two shapes, export all / selection / transparent / 2x, and a bad path.
+        function pngScript() {
+            if (!idle()) return
+            function X(f) { return canvas.worldX(canvas.width * f) }
+            function Y(f) { return canvas.worldY(canvas.height * f) }
+            if (stage === 0) {
+                backend.newDocument()
+                backend.createShape(0, X(0.1), Y(0.2), X(0.4), Y(0.6), 0)
+                backend.createShape(1, X(0.5), Y(0.3), X(0.9), Y(0.8), 0)
+                stage = 1
+            } else if (stage === 1) {
+                var base = backend.screenshotPath().replace(/\.png$/, "")
+                var modified = backend.modified, file = backend.filePath
+                console.log("pngcheck size all 96: " + backend.pngSize(96, false)
+                            + ", selection only: " + backend.pngSize(96, true)
+                            + ", 2x: " + backend.pngSize(192, false)
+                            + ", bad dpi: " + backend.pngSize(0, false))
+                console.log("pngcheck all: '" + backend.exportPng(base + "-all.png", 96, false, false) + "'")
+                console.log("pngcheck 2x: '" + backend.exportPng(base + "-2x.png", 192, false, false) + "'")
+                console.log("pngcheck transparent: '" + backend.exportPng(base + "-clear.png", 96, true, false) + "'")
+                console.log("pngcheck selection (is the last shape): '" + backend.exportPng(base + "-sel.png", 96, false, true) + "'")
+                console.log("pngcheck bad path: '" + backend.exportPng("/nonexistent-dir/x.png", 96, false, false) + "'")
+                console.log("pngcheck bad dpi: '" + backend.exportPng(base + "-bad.png", 9999, false, false) + "'")
+                console.log("pngcheck state: modified " + modified + " -> " + backend.modified
+                            + ", file '" + file + "' -> '" + backend.filePath + "'")
+                backend.undo(); backend.undo()
+                stage = 2
+            } else if (stage === 2) {
+                stage = 3
+                save("end", null)
+            }
+        }
+
         // Path commands: convert shapes to paths, join, reverse and break, each undone.
         function pathsScript() {
             if (!idle()) return
@@ -1682,6 +1779,7 @@ ApplicationWindow {
             if (kind === "bool") { boolScript(); return }
             if (kind === "paths") { pathsScript(); return }
             if (kind === "svg") { svgScript(); return }
+            if (kind === "png") { pngScript(); return }
             if (kind === "pinch") { pinchScript(); return }
             if (kind === "import") { importScript(); return }
             var xform = kind === "scale" || kind === "rotate"
