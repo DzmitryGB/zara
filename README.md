@@ -107,7 +107,7 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0â
 ### M4 â€” Interop: MVP complete (4 weeks)
 
 - [x] SVG export, clean and readable
-- [ ] SVG import of a documented subset via usvg
+- [x] SVG import of a documented subset via usvg
 - [ ] PNG export at any DPI through vello\_cpu
 - [ ] PDF export through krilla
 - [ ] Clipboard: internal copy/paste, plus SVG and PNG out to other apps

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
+import QtQuick.Layouts
 import QtQuick.Shapes
 import com.zara.app
 
@@ -47,6 +48,15 @@ ApplicationWindow {
     property string errorText: ""
 
     function urlToPath(url) { return decodeURIComponent(String(url).replace(/^file:\/\//, "")) }
+    // Import an SVG; if parts of it could not be reproduced exactly, list them.
+    function importSvgFile(path) {
+        var err = backend.importSvg(path)
+        if (err !== "") { showError(err); return }
+        if (backend.importNotes !== "") {
+            importDialog.file = path.replace(/^.*\//, "")
+            importDialog.open()
+        }
+    }
     function showError(msg) { errorText = msg; errorDialog.open() }
     // Save to the current file. Returns false if there was none (the Save As dialog opens) or it failed.
     function save() {
@@ -83,6 +93,13 @@ ApplicationWindow {
         fileMode: FileDialog.OpenFile
         nameFilters: ["Zara documents (*.zara)", "All files (*)"]
         onAccepted: root.openPath(root.urlToPath(selectedFile))
+    }
+    FileDialog {
+        id: importSvgDialog
+        title: "Import SVG"
+        fileMode: FileDialog.OpenFile
+        nameFilters: ["SVG images (*.svg *.svgz)", "All files (*)"]
+        onAccepted: root.importSvgFile(root.urlToPath(selectedFile))
     }
     FileDialog {
         id: exportDialog
@@ -131,11 +148,35 @@ ApplicationWindow {
         Label { text: root.errorText; wrapMode: Text.Wrap; width: 360 }
     }
 
+    Dialog {
+        id: importDialog
+        title: "Imported with differences"
+        modal: true
+        anchors.centerIn: parent
+        standardButtons: Dialog.Ok
+        property string file: ""
+        ColumnLayout {
+            spacing: 8
+            Label {
+                text: "Some parts of " + importDialog.file + " could not be reproduced exactly:"
+                wrapMode: Text.Wrap
+                Layout.preferredWidth: 420
+            }
+            Label {
+                text: backend.importNotes
+                wrapMode: Text.Wrap
+                Layout.preferredWidth: 420
+                color: "#904010"
+            }
+        }
+    }
+
     // ---- Actions (menus, toolbar buttons and shortcuts share these) ---------------
     Action { id: actNew; text: "&New"; shortcut: StandardKey.New; onTriggered: root.confirmDiscard(function() { backend.newDocument() }) }
     Action { id: actOpen; text: "&Open…"; shortcut: StandardKey.Open; onTriggered: root.confirmDiscard(function() { openDialog.open() }) }
     Action { id: actSave; text: "&Save"; shortcut: StandardKey.Save; onTriggered: root.save() }
     Action { id: actSaveAs; text: "Save &As…"; shortcut: StandardKey.SaveAs; onTriggered: saveDialog.open() }
+    Action { id: actImportSvg; text: "&Import SVG…"; shortcut: "Ctrl+I"; onTriggered: importSvgDialog.open() }
     Action { id: actExportSvg; text: "Export as &SVG…"; shortcut: "Ctrl+Shift+E"; onTriggered: exportDialog.open() }
     Action { id: actQuit; text: "&Quit"; shortcut: StandardKey.Quit; onTriggered: root.close() }
 
@@ -196,6 +237,7 @@ ApplicationWindow {
             MenuItem { action: actSave }
             MenuItem { action: actSaveAs }
             MenuSeparator {}
+            MenuItem { action: actImportSvg }
             MenuItem { action: actExportSvg }
             MenuSeparator {}
             MenuItem { action: actQuit }
@@ -1135,6 +1177,40 @@ ApplicationWindow {
             }
         }
 
+        // SVG import: write a small SVG with a feature that cannot be imported, import it, and check
+        // placement, selection, the notes and undo.
+        function importScript() {
+            if (!idle()) return
+            var cx = canvas.width / 2, cy = canvas.height / 2
+            if (stage === 0) {
+                backend.newDocument()
+                stage = 1
+            } else if (stage === 1) {
+                var src = backend.screenshotPath().replace(/\.png$/, "") + "-src.svg"
+                stage = 2
+                save("before", function() {
+                    var err = backend.importSvg(src)
+                    console.log("importcheck import: error='" + err + "' selected=" + backend.selectionCount
+                                + " notes='" + backend.importNotes.replace(/\n/g, " | ") + "'")
+                    // The drawing's centre is the view centre (within a pixel or two).
+                    var mx = backend.selX + backend.selW / 2, my = backend.selY + backend.selH / 2
+                    console.log("importcheck centre offset from the view centre: ("
+                                + ((mx - canvas.worldX(cx)) * canvas.scale).toFixed(1) + ", "
+                                + ((my - canvas.worldY(cy)) * canvas.scale).toFixed(1) + ") px")
+                    console.log("importcheck bad file: error='" + backend.importSvg("/nonexistent/x.svg") + "'")
+                }, true)
+            } else if (stage === 2) {
+                stage = 3
+                save("imported", function() {
+                    backend.undo()
+                    console.log("importcheck after one undo: objects=" + backend.objectCount + " canUndo=" + backend.canUndo)
+                }, true)
+            } else if (stage === 3) {
+                stage = 4
+                save("undone", null)
+            }
+        }
+
         // SVG export: draw a few shapes, export, and report the result. The file is checked
         // outside (see the README); exporting must not touch the modified state or file name.
         function svgScript() {
@@ -1607,6 +1683,7 @@ ApplicationWindow {
             if (kind === "paths") { pathsScript(); return }
             if (kind === "svg") { svgScript(); return }
             if (kind === "pinch") { pinchScript(); return }
+            if (kind === "import") { importScript(); return }
             var xform = kind === "scale" || kind === "rotate"
             if (stage === 0) {                       // wait for the first full render, then select
                 quiet = idle() ? quiet + 1 : 0

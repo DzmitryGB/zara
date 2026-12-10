@@ -95,6 +95,7 @@ pub mod qobject {
         #[qproperty(bool, style_stroke_on, cxx_name = "styleStrokeOn")]
         #[qproperty(f64, style_stroke_width, cxx_name = "styleStrokeWidth")]
         #[qproperty(QString, file_path, cxx_name = "filePath")]
+        #[qproperty(QString, import_notes, cxx_name = "importNotes")]
         #[qproperty(bool, modified)]
         #[qproperty(bool, snap_grid, cxx_name = "snapGrid")]
         #[qproperty(bool, snap_objects, cxx_name = "snapObjects")]
@@ -392,6 +393,13 @@ pub mod qobject {
         #[cxx_name = "saveFile"]
         fn save_file(self: Pin<&mut Backend>, path: &QString) -> QString;
 
+        /// Import an SVG file as a group at the centre of the view, on the active layer.
+        /// Returns an error message, or an empty string on success. `importNotes` then holds
+        /// what could not be imported exactly (one per line, empty if all was reproduced).
+        #[qinvokable]
+        #[cxx_name = "importSvg"]
+        fn import_svg(self: Pin<&mut Backend>, path: &QString) -> QString;
+
         /// Export the visible document as SVG to `path`. Returns an error message, or an empty
         /// string on success. The document, its file name and its modified state are unchanged.
         #[qinvokable]
@@ -572,6 +580,7 @@ pub struct BackendRust {
     style_stroke_on: bool,
     style_stroke_width: f64,
     file_path: QString,
+    import_notes: QString,
     modified: bool,
     /// `Editor::state_id` when the document was last opened or saved.
     saved_state: u64,
@@ -724,6 +733,7 @@ impl Default for BackendRust {
             style_stroke_on: false,
             style_stroke_width: 1.0,
             file_path: QString::default(),
+            import_notes: QString::default(),
             modified: false,
             saved_state: 0,
             snap_grid: false,
@@ -1903,6 +1913,61 @@ impl qobject::Backend {
                 QString::default()
             }
             Err(e) => QString::from(format!("Could not open {p}: {e}").as_str()),
+        }
+    }
+
+    pub fn import_svg(mut self: Pin<&mut Self>, path: &QString) -> QString {
+        let p = String::from(path);
+        let data = match std::fs::read(&p) {
+            Ok(d) => d,
+            Err(e) => return QString::from(format!("Could not read the file: {e}")),
+        };
+        let name = std::path::Path::new(&p)
+            .file_name()
+            .map_or_else(|| "SVG".to_string(), |n| n.to_string_lossy().into_owned());
+        let result = {
+            let this = self.as_mut().rust_mut().get_mut();
+            // Put the drawing's centre at the centre of what is on screen.
+            let v = this.view;
+            let k = f64::from(level_scale(v.zoom_index)) * v.dpr.max(1e-9);
+            let centre = Point::new(
+                (v.pan_x + v.width * 0.5) / k,
+                (v.pan_y + v.height * 0.5) / k,
+            );
+            let (Some(layer), Some(ed)) = (this.target_layer(), this.editor.as_mut()) else {
+                return QString::from("Nothing to import into");
+            };
+            ed.seal();
+            let opts = zara_interop::ImportOptions {
+                name,
+                origin: Point::ZERO,
+                center: Some(centre),
+                system_fonts: true,
+            };
+            zara_interop::import_svg(ed, layer, &data, &opts)
+                .map(|imp| (imp.root, imp.dirty, imp.report))
+                .map_err(|e| e.to_string())
+        };
+        match result {
+            Ok((root, dirty, report)) => {
+                let this = self.as_mut().rust_mut().get_mut();
+                this.node_obj = None;
+                this.node_sel = None;
+                this.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+                this.rebuild_scene();
+                this.selection.set(&[root]);
+                this.request_tiles();
+                let mut text = String::new();
+                for n in &report.notes {
+                    text.push_str(n);
+                    text.push('\n');
+                }
+                self.as_mut()
+                    .set_import_notes(QString::from(text.trim_end()));
+                self.sync();
+                QString::default()
+            }
+            Err(e) => QString::from(e),
         }
     }
 

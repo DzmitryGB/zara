@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160" viewBox="0 0 120 80">
+  <defs>
+    <linearGradient id="skyfill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6cf"/><stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <radialGradient id="sunfill" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ff6"/><stop offset="1" stop-color="#f90"/>
+    </radialGradient>
+    <clipPath id="round"><circle cx="100" cy="60" r="12"/></clipPath>
+  </defs>
+  <rect id="sky" width="120" height="80" rx="6" fill="url(#skyfill)"/>
+  <circle id="sun" cx="30" cy="25" r="12" fill="url(#sunfill)" stroke="#c60" stroke-width="1.5"/>
+  <path id="ring" fill-rule="evenodd" fill="#369" d="M80 20a14 14 0 1 0 0.001 0Z M80 26a8 8 0 1 1 -0.001 0Z"/>
+  <g id="hills" transform="translate(0 10)">
+    <path d="M0 70 Q30 40 60 62 T120 58 V80 H0 Z" fill="#4a4" stroke="#262" stroke-width="1" stroke-linejoin="round"/>
+  </g>
+  <rect x="88" y="48" width="24" height="24" fill="#c33" clip-path="url(#round)"/>
+</svg>
