@@ -25,6 +25,11 @@ cargo run --release -p zara-app
 | Alt + rubber band | Select anything the band touches (the band turns green) |
 | Shift + rubber band | Add to the current selection instead of replacing it |
 | Left drag on a selected object | Move the selection (one undo step) |
+| Drag a corner or edge handle | Scale the selection about the opposite handle |
+| Shift + scale drag | Keep proportions |
+| Alt + scale drag | Scale about the centre |
+| Drag the circle above the box | Rotate about the centre |
+| Shift + rotate drag | Snap to 15 degree steps |
 | Delete / Backspace | Delete the selection |
 | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo, redo |
 | Ctrl+A, Escape | Select all, clear selection |
@@ -45,6 +50,7 @@ so zooming shows a soft image straight away rather than blank space.
 | `ZARA_SELFTEST=1` | Scripted pan, zoom and window resizes; prints frame-interval percentiles and the longest backend GUI-thread times, then quits. |
 | `ZARA_SCREENSHOT=file.png` | Saves the canvas once all tiles are rendered, then quits. |
 | `ZARA_SHOT_ZOOM=n` | With `ZARA_SCREENSHOT`: after the first full render, zoom `n` steps about the centre and save the next frame. |
+| `ZARA_SHOT_DRAG=move\|scale\|rotate` | With `ZARA_SCREENSHOT` (`1` means `move`): select a region, start a drag, drop it, then undo. Saves `file.png` (selected), `file-drag.png` (mid-drag), `file-moved.png` and `file-undo.png`. `scale` drags the south-east handle out by half the box, `rotate` sweeps the rotation handle 30 degrees. |
 | `ZARA_DELAY_MS=n` | Slow every tile down by `n` ms, to make the scaled zoom preview visible. |
 | `ZARA_THREADS=N` | Render worker count (default: cores - 1). |
 | `QT_QPA_PLATFORM=xcb` | Use X11. The Wayland platform has hung in this environment. |

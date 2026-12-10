@@ -2,6 +2,7 @@
 
 #include <QHash>
 #include <QImage>
+#include <QMatrix4x4>
 #include <QObject>
 #include <QQuickItem>
 #include <QSGSimpleTextureNode>
@@ -66,6 +67,10 @@ public:
     // The overlay is a transparent layer (the objects being dragged) drawn above the
     // tiles and shifted by an offset, so dragging never re-renders anything.
     Q_INVOKABLE void setOverlayOffset(double dxLogical, double dyLogical);
+    // Place the overlay with a general 2D affine in logical item pixels:
+    // x' = a*x + c*y + tx, y' = b*x + d*y + ty. Used for scale and rotate previews,
+    // where the already-rendered tiles are resampled until the sharp result arrives.
+    Q_INVOKABLE void setOverlayTransform(double a, double b, double c, double d, double tx, double ty);
     Q_INVOKABLE void clearOverlay();
     void setOverlayTile(int x, int y, const uint8_t *rgba, uint8_t *owner);
 
@@ -102,8 +107,10 @@ private:
     QHash<QPoint, Tile> m_overlayTiles;
     QHash<QPoint, QSGSimpleTextureNode *> m_overlayNodes;
     QHash<QPoint, quint64> m_overlayNodeVer;
-    QSGNode *m_overlayGroup = nullptr;
-    QPointF m_overlayOffset;  // device pixels
+    QSGTransformNode *m_overlayGroup = nullptr;
+    QPointF m_overlayOffset;  // device pixels, pure translation only
+    QMatrix4x4 m_overlayMatrix;  // logical item pixels, used when the transform is not a pure translation
+    bool m_overlayPure = true;
     QList<int> m_keyOrder;               // zoom keys, most recently used first
     bool m_notifyPending = false;
 };

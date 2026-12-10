@@ -38,7 +38,21 @@ double TileCanvas::worldX(double x) const { return (m_panX / dpr() + x) / scale(
 double TileCanvas::worldY(double y) const { return (m_panY / dpr() + y) / scale(); }
 
 void TileCanvas::setOverlayOffset(double dx, double dy) {
-    m_overlayOffset = QPointF(dx * dpr(), dy * dpr());
+    setOverlayTransform(1, 0, 0, 1, dx, dy);
+}
+
+void TileCanvas::setOverlayTransform(double a, double b, double c, double d, double tx, double ty) {
+    m_overlayPure = qFuzzyCompare(a, 1.0) && qFuzzyCompare(d, 1.0) && qFuzzyIsNull(b) && qFuzzyIsNull(c);
+    if (m_overlayPure) {
+        m_overlayOffset = QPointF(tx * dpr(), ty * dpr());
+        m_overlayMatrix = QMatrix4x4();
+    } else {
+        m_overlayOffset = QPointF();
+        m_overlayMatrix = QMatrix4x4(a, c, 0, tx,
+                                     b, d, 0, ty,
+                                     0, 0, 1, 0,
+                                     0, 0, 0, 1);
+    }
     update();
 }
 
@@ -46,6 +60,8 @@ void TileCanvas::clearOverlay() {
     const bool had = !m_overlayTiles.isEmpty();
     m_overlayTiles.clear();
     m_overlayOffset = QPointF();
+    m_overlayMatrix = QMatrix4x4();
+    m_overlayPure = true;
     update();
     if (had) emit overlayChanged();
 }
@@ -187,7 +203,7 @@ QSGNode *TileCanvas::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
         m_root = new QSGNode;
         m_fallbackGroup = new QSGNode;  // appended first, so painted first (underneath)
         m_currentGroup = new QSGNode;
-        m_overlayGroup = new QSGNode;  // topmost
+        m_overlayGroup = new QSGTransformNode;  // topmost
         m_root->appendChildNode(m_fallbackGroup);
         m_root->appendChildNode(m_currentGroup);
         m_root->appendChildNode(m_overlayGroup);
@@ -264,8 +280,11 @@ QSGNode *TileCanvas::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
             ++it;
         }
     }
+    // A pure translation snaps to whole device pixels (crisp); anything else is applied as
+    // a scene-graph matrix and the tiles are resampled with linear filtering.
     const double ox = qRound(m_overlayOffset.x());
     const double oy = qRound(m_overlayOffset.y());
+    m_overlayGroup->setMatrix(m_overlayMatrix);
     for (auto it = m_overlayTiles.constBegin(); it != m_overlayTiles.constEnd(); ++it) {
         QSGSimpleTextureNode *node = m_overlayNodes.value(it.key(), nullptr);
         if (!node || m_overlayNodeVer.value(it.key()) != it.value().ver) {
@@ -289,6 +308,7 @@ QSGNode *TileCanvas::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
         }
         const double l = it.key().x() * kTile - m_panX + ox;
         const double t = it.key().y() * kTile - m_panY + oy;
+        node->setFiltering(m_overlayPure ? QSGTexture::Nearest : QSGTexture::Linear);
         node->setRect(QRectF(l / d, t / d, kTile / d, kTile / d));
     }
     return m_root;

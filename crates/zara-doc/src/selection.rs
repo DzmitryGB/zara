@@ -175,7 +175,14 @@ impl Document {
     /// Each object's transform is relative to its parent, so the world-space
     /// delta is converted through the parent's transform.
     pub fn move_command(&self, ids: &[ObjId], dx: f64, dy: f64) -> Command {
-        let shift = Affine::translate((dx, dy));
+        self.transform_command(ids, Affine::translate((dx, dy)))
+    }
+
+    /// One undoable step that applies the world-space affine `xf` to each of `ids`
+    /// (scale, rotate, skew, move...). Because each transform is relative to its
+    /// parent, `xf` is conjugated by the parent's world transform, so a selection
+    /// inside a rotated or scaled group still transforms as the user sees it.
+    pub fn transform_command(&self, ids: &[ObjId], xf: Affine) -> Command {
         let cmds = ids
             .iter()
             .filter_map(|id| {
@@ -184,7 +191,7 @@ impl Document {
                     .parent
                     .and_then(|p| self.world_transform(p))
                     .unwrap_or(Affine::IDENTITY);
-                let transform = parent_world.inverse() * shift * parent_world * n.transform;
+                let transform = parent_world.inverse() * xf * parent_world * n.transform;
                 Some(Command::SetTransform { id: *id, transform })
             })
             .collect();

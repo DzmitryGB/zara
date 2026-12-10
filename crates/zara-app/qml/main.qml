@@ -49,13 +49,29 @@ ApplicationWindow {
             }
         }
 
-        // The selection tool: click, shift-click, rubber band, drag to move.
+        // The selection tool: click, shift-click, rubber band, drag to move, and the
+        // scale and rotate handles around the selection.
         MouseArea {
             id: tool
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
-            // -1 = idle, 0 = rubber band, 1 = move
+            hoverEnabled: true
+            cursorShape: {
+                if (mode === 1 && dragging) return Qt.ClosedHandCursor
+                var h = mode === 2 ? handle : hoverHandle
+                switch (h) {
+                case 0: case 4: return Qt.SizeFDiagCursor
+                case 2: case 6: return Qt.SizeBDiagCursor
+                case 1: case 5: return Qt.SizeVerCursor
+                case 3: case 7: return Qt.SizeHorCursor
+                case 8: return Qt.PointingHandCursor
+                default: return Qt.ArrowCursor
+                }
+            }
+            // -1 = idle, 0 = rubber band, 1 = move, 2 = scale or rotate handle
             property int mode: -1
+            property int handle: -1             // handle being dragged (0-7 scale, 8 rotate)
+            property int hoverHandle: -1
             property bool dragging: false
             property bool finishing: false      // drop finished; waiting for tiles before hiding the overlay
             property real startX: 0
@@ -63,44 +79,85 @@ ApplicationWindow {
             property real curX: 0
             property real curY: 0
             property bool touchBand: false      // Alt held: the rubber band selects anything it touches
-            property real shownDx: 0            // overlay offset actually applied (logical px)
-            property real shownDy: 0
+            // Affine currently applied to the overlay, in logical item pixels:
+            // x' = a x + c y + tx, y' = b x + d y + ty
+            property var shown: [1, 0, 0, 1, 0, 0]
+            readonly property real handleGap: 24    // rotation handle distance above the box (px)
+            readonly property real handleTol: 7     // grab radius (px)
 
             // Show the dragged layer once the tiles beneath it no longer contain the objects.
-            function applyOffset() {
-                if (mode === 1 && dragging && !backend.busy && canvas.overlayActive) {
-                    shownDx = curX - startX
-                    shownDy = curY - startY
-                    canvas.setOverlayOffset(shownDx, shownDy)
+            function applyOverlay() {
+                if (!dragging || (mode !== 1 && mode !== 2)) return
+                if (backend.busy || !canvas.overlayActive) return
+                if (mode === 1) {
+                    shown = [1, 0, 0, 1, curX - startX, curY - startY]
+                } else {
+                    // World affine -> screen: same linear part, translation M*o + s*t - o,
+                    // where o is the pan in logical pixels.
+                    var a = backend.xfA, b = backend.xfB, c = backend.xfC, d = backend.xfD
+                    var s = canvas.scale
+                    var ox = canvas.panX / canvas.dpr, oy = canvas.panY / canvas.dpr
+                    shown = [a, b, c, d,
+                             a * ox + c * oy + s * backend.xfE - ox,
+                             b * ox + d * oy + s * backend.xfF - oy]
                 }
+                canvas.setOverlayTransform(shown[0], shown[1], shown[2], shown[3], shown[4], shown[5])
             }
 
+            function worldTol() { return handleTol / canvas.scale }
+            function worldGap() { return handleGap / canvas.scale }
+
             onPressed: (m) => {
-                var tol = 4 / canvas.scale
-                mode = backend.press(canvas.worldX(m.x), canvas.worldY(m.y), tol, (m.modifiers & Qt.ShiftModifier) !== 0)
                 startX = curX = m.x
                 startY = curY = m.y
                 dragging = false
+                handle = -1
                 touchBand = (m.modifiers & Qt.AltModifier) !== 0
-                shownDx = shownDy = 0
+                shown = [1, 0, 0, 1, 0, 0]
                 forceActiveFocus()
+                var wx = canvas.worldX(m.x), wy = canvas.worldY(m.y)
+                var h = backend.selectionCount > 0 ? backend.hitHandle(wx, wy, worldTol(), worldGap()) : -1
+                if (h >= 0) {
+                    mode = 2
+                    handle = h
+                    return
+                }
+                var tol = 4 / canvas.scale
+                mode = backend.press(wx, wy, tol, (m.modifiers & Qt.ShiftModifier) !== 0)
             }
             onPositionChanged: (m) => {
-                if (!pressed || mode < 0) return
+                if (!pressed) {
+                    hoverHandle = backend.selectionCount > 0
+                        ? backend.hitHandle(canvas.worldX(m.x), canvas.worldY(m.y), worldTol(), worldGap()) : -1
+                    return
+                }
+                if (mode < 0) return
                 curX = m.x
                 curY = m.y
                 touchBand = (m.modifiers & Qt.AltModifier) !== 0
                 if (!dragging) {
                     if (Math.hypot(curX - startX, curY - startY) < 3) return   // still a click
                     dragging = true
-                    if (mode === 1) backend.beginMove()
+                    if (mode === 1 || mode === 2) backend.beginMove()
                 }
-                applyOffset()
+                if (mode === 2) {
+                    // Shift: keep proportions (scale) or snap to 15 degrees (rotate). Alt: scale from the centre.
+                    backend.updateTransform(handle,
+                                            canvas.worldX(startX), canvas.worldY(startY),
+                                            canvas.worldX(curX), canvas.worldY(curY),
+                                            ((m.modifiers & Qt.ShiftModifier) ? 1 : 0)
+                                                | ((m.modifiers & Qt.AltModifier) ? 2 : 0))
+                }
+                applyOverlay()
             }
             onReleased: (m) => {
-                if (mode === 1 && dragging) {
-                    var s = canvas.scale
-                    backend.commitMove((curX - startX) / s, (curY - startY) / s)
+                if ((mode === 1 || mode === 2) && dragging) {
+                    if (mode === 1) {
+                        var s = canvas.scale
+                        backend.commitMove((curX - startX) / s, (curY - startY) / s)
+                    } else {
+                        backend.commitTransform()
+                    }
                     // Keep the overlay at the drop position until the re-rendered tiles are in.
                     if (backend.busy) finishing = true
                     else canvas.clearOverlay()
@@ -111,9 +168,10 @@ ApplicationWindow {
                                     (m.modifiers & Qt.ShiftModifier) !== 0)
                 }
                 mode = -1
+                handle = -1
                 dragging = false
             }
-            onCanceled: { mode = -1; dragging = false }
+            onCanceled: { mode = -1; handle = -1; dragging = false }
         }
 
         Connections {
@@ -123,25 +181,70 @@ ApplicationWindow {
                     canvas.clearOverlay()
                     tool.finishing = false
                 }
-                tool.applyOffset()
+                tool.applyOverlay()
             }
         }
         Connections {
             target: canvas
-            function onOverlayChanged() { tool.applyOffset() }
+            function onOverlayChanged() { tool.applyOverlay() }
         }
 
-        // Selection bounds (follows the dragged overlay).
+        // Selection bounds. While a drag preview is showing it follows the overlay.
         Rectangle {
             id: selBox
-            visible: backend.selectionCount > 0 && backend.selW > 0
-            x: backend.selX * canvas.scale - canvas.panX / canvas.dpr + (canvas.overlayActive ? tool.shownDx : 0)
-            y: backend.selY * canvas.scale - canvas.panY / canvas.dpr + (canvas.overlayActive ? tool.shownDy : 0)
+            readonly property bool previewing: canvas.overlayActive
+            visible: backend.selectionCount > 0 && backend.selW >= 0
+            x: backend.selX * canvas.scale - canvas.panX / canvas.dpr
+            y: backend.selY * canvas.scale - canvas.panY / canvas.dpr
             width: backend.selW * canvas.scale
             height: backend.selH * canvas.scale
             color: "transparent"
             border.color: "#2979ff"
             border.width: 1
+            // Item space -> screen: A l + (A - I)(x, y) + t, with (a b c d tx ty) = tool.shown.
+            transform: Matrix4x4 {
+                matrix: {
+                    var m = selBox.previewing ? tool.shown : [1, 0, 0, 1, 0, 0]
+                    return Qt.matrix4x4(m[0], m[2], 0, (m[0] - 1) * selBox.x + m[2] * selBox.y + m[4],
+                                        m[1], m[3], 0, m[1] * selBox.x + (m[3] - 1) * selBox.y + m[5],
+                                        0, 0, 1, 0,
+                                        0, 0, 0, 1)
+                }
+            }
+        }
+
+        // Scale handles (8) and the rotation handle, hidden while a drag preview shows.
+        Repeater {
+            model: 9
+            delegate: Item {
+                id: hnd
+                required property int index
+                readonly property var fx: [0, 0.5, 1, 1, 1, 0.5, 0, 0]
+                readonly property var fy: [0, 0, 0, 0.5, 1, 1, 1, 0.5]
+                readonly property real bx: backend.selX * canvas.scale - canvas.panX / canvas.dpr
+                readonly property real by: backend.selY * canvas.scale - canvas.panY / canvas.dpr
+                readonly property real bw: backend.selW * canvas.scale
+                readonly property real bh: backend.selH * canvas.scale
+                visible: backend.selectionCount > 0 && !canvas.overlayActive && !tool.dragging
+                x: index < 8 ? bx + fx[index] * bw : bx + bw / 2
+                y: index < 8 ? by + fy[index] * bh : by - tool.handleGap
+                Rectangle {
+                    // Stem joining the rotation handle to the box.
+                    visible: hnd.index === 8
+                    x: -0.5; y: 0
+                    width: 1; height: tool.handleGap
+                    color: "#2979ff"
+                }
+                Rectangle {
+                    x: -width / 2; y: -height / 2
+                    width: hnd.index === 8 ? 10 : 8
+                    height: width
+                    radius: hnd.index === 8 ? width / 2 : 0
+                    color: "white"
+                    border.color: "#2979ff"
+                    border.width: 1
+                }
+            }
         }
 
         // Rubber band.
@@ -200,7 +303,7 @@ ApplicationWindow {
         }
         function idle() { return !backend.busy && canvas.tileCount > 0 }
         onTriggered: {
-            if (backend.screenshotDrag()) { dragScript(); return }
+            if (backend.screenshotDrag() !== "") { dragScript(); return }
             if (zoomed) { save("", null); return }
             quiet = idle() ? quiet + 1 : 0
             if (quiet < 3) return
@@ -212,7 +315,10 @@ ApplicationWindow {
                 save("", null)
             }
         }
+        // "1" or "move" drags the selection; "scale" and "rotate" use the handles.
         function dragScript() {
+            var kind = backend.screenshotDrag()
+            var xform = kind === "scale" || kind === "rotate"
             if (stage === 0) {                       // wait for the first full render, then select
                 quiet = idle() ? quiet + 1 : 0
                 if (quiet < 3) return
@@ -224,20 +330,41 @@ ApplicationWindow {
                 save("", function() { backend.beginMove() })
             } else if (stage === 2) {                // overlay ready and tiles under it re-rendered
                 if (!idle() || !canvas.overlayActive) return
-                canvas.setOverlayOffset(220, 140)
-                tool.shownDx = 220; tool.shownDy = 140
+                tool.dragging = true
+                if (xform) {
+                    var x0 = backend.selX, y0 = backend.selY, w = backend.selW, h = backend.selH
+                    tool.mode = 2
+                    if (kind === "scale") {
+                        tool.handle = 4              // SE corner, dragged out by half the box
+                        backend.updateTransform(4, x0 + w, y0 + h, x0 + 1.5 * w, y0 + 1.5 * h, 0)
+                    } else {
+                        tool.handle = 8              // rotate handle, swept 30 degrees clockwise
+                        var cx = x0 + w / 2, cy = y0 + h / 2
+                        var fx = cx, fy = y0 - tool.worldGap()
+                        var t = Math.PI / 6
+                        var dx = fx - cx, dy = fy - cy
+                        backend.updateTransform(8, fx, fy,
+                                                cx + dx * Math.cos(t) - dy * Math.sin(t),
+                                                cy + dx * Math.sin(t) + dy * Math.cos(t), 0)
+                    }
+                } else {
+                    tool.mode = 1
+                    tool.startX = 0; tool.startY = 0; tool.curX = 220; tool.curY = 140
+                }
+                tool.applyOverlay()
                 stage = 3
             } else if (stage === 3) {
                 stage = 4
                 save("drag", function() {
-                    backend.commitMove(220 / canvas.scale, 140 / canvas.scale)
-                    tool.shownDx = 220; tool.shownDy = 140
+                    if (xform) backend.commitTransform()
+                    else backend.commitMove(220 / canvas.scale, 140 / canvas.scale)
                     tool.finishing = backend.busy
                     if (!backend.busy) canvas.clearOverlay()
+                    tool.dragging = false
+                    tool.mode = -1
                 })
             } else if (stage === 4) {
                 if (!idle() || canvas.overlayActive) return
-                tool.shownDx = 0; tool.shownDy = 0
                 stage = 5
                 save("moved", function() { backend.undo() })
             } else if (stage === 5) {

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
+use zara_doc::handles::{self, DragOpts, Handle};
 use zara_doc::kurbo::{Affine, Point, Rect as KRect};
 use zara_doc::{
     build_scene, scene_object, Command, Editor, Kind, Node, Paint, PressAction, RectMode,
@@ -58,6 +59,12 @@ pub mod qobject {
         #[qproperty(f64, sel_y, cxx_name = "selY")]
         #[qproperty(f64, sel_w, cxx_name = "selW")]
         #[qproperty(f64, sel_h, cxx_name = "selH")]
+        #[qproperty(f64, xf_a, cxx_name = "xfA")]
+        #[qproperty(f64, xf_b, cxx_name = "xfB")]
+        #[qproperty(f64, xf_c, cxx_name = "xfC")]
+        #[qproperty(f64, xf_d, cxx_name = "xfD")]
+        #[qproperty(f64, xf_e, cxx_name = "xfE")]
+        #[qproperty(f64, xf_f, cxx_name = "xfF")]
         #[qproperty(bool, can_undo, cxx_name = "canUndo")]
         #[qproperty(bool, can_redo, cxx_name = "canRedo")]
         type Backend = super::BackendRust;
@@ -120,6 +127,33 @@ pub mod qobject {
         #[cxx_name = "commitMove"]
         fn commit_move(self: Pin<&mut Backend>, dx: f64, dy: f64);
 
+        /// The transform handle under a world point: 0-7 scale (NW N NE E SE S SW W),
+        /// 8 rotate, -1 none. `tol` and `gap` are in world units.
+        #[qinvokable]
+        #[cxx_name = "hitHandle"]
+        fn hit_handle(self: &Backend, x: f64, y: f64, tol: f64, gap: f64) -> i32;
+
+        /// During a handle drag (after `beginMove`): set the transform for dragging
+        /// `handle` from one world point to another. `flags`: 1 = constrain (keep
+        /// proportions, snap rotation), 2 = scale from the centre. Publishes the result
+        /// as `xfA`..`xfF`.
+        #[qinvokable]
+        #[cxx_name = "updateTransform"]
+        fn update_transform(
+            self: Pin<&mut Backend>,
+            handle: i32,
+            from_x: f64,
+            from_y: f64,
+            to_x: f64,
+            to_y: f64,
+            flags: i32,
+        );
+
+        /// Finish a handle drag, applying the current transform (one undo step).
+        #[qinvokable]
+        #[cxx_name = "commitTransform"]
+        fn commit_transform(self: Pin<&mut Backend>);
+
         #[qinvokable]
         #[cxx_name = "deleteSelection"]
         fn delete_selection(self: Pin<&mut Backend>);
@@ -147,7 +181,7 @@ pub mod qobject {
 
         #[qinvokable]
         #[cxx_name = "screenshotDrag"]
-        fn screenshot_drag(self: &Backend) -> bool;
+        fn screenshot_drag(self: &Backend) -> QString;
     }
 
     impl cxx_qt::Threading for Backend {}
@@ -245,6 +279,12 @@ pub struct BackendRust {
     sel_h: f64,
     can_undo: bool,
     can_redo: bool,
+    xf_a: f64,
+    xf_b: f64,
+    xf_c: f64,
+    xf_d: f64,
+    xf_e: f64,
+    xf_f: f64,
     canvas: *mut QObject,
     editor: Option<Editor>,
     selection: Selection,
@@ -260,6 +300,10 @@ pub struct BackendRust {
     /// The selection alone, rendered into the overlay layer while dragging.
     overlay_scene: Option<Arc<Scene>>,
     move_active: bool,
+    /// Selection bounds when the current drag began (the box the handles sit on).
+    move_box: Option<KRect>,
+    /// World-space transform of the current handle drag.
+    xform: Affine,
     pool: Option<TilePool>,
     gen: Generation,
     cache: TileCache,
@@ -269,6 +313,10 @@ pub struct BackendRust {
     zoom_key: i32,
     view: View,
 }
+
+/// `updateTransform` flags: keep proportions or snap angles / scale about the centre.
+const FLAG_CONSTRAIN: i32 = 1;
+const FLAG_FROM_CENTER: i32 = 2;
 
 /// Overlay tiles share the tile pool but are keyed far away from real zoom keys.
 const OVERLAY_KEY_OFFSET: i32 = 1_000_000_000;
@@ -327,6 +375,12 @@ impl Default for BackendRust {
             sel_h: 0.0,
             can_undo: false,
             can_redo: false,
+            xf_a: 1.0,
+            xf_b: 0.0,
+            xf_c: 0.0,
+            xf_d: 1.0,
+            xf_e: 0.0,
+            xf_f: 0.0,
             canvas: std::ptr::null_mut(),
             editor: None,
             selection: Selection::new(),
@@ -336,6 +390,8 @@ impl Default for BackendRust {
             scene: None,
             overlay_scene: None,
             move_active: false,
+            move_box: None,
+            xform: Affine::IDENTITY,
             pool: None,
             gen: Generation::new(),
             cache: TileCache::new(256 * 1024 * 1024),
@@ -795,6 +851,8 @@ impl qobject::Backend {
             }));
             this.scene = Some(Arc::new(full.with_hidden(ids)));
             this.move_active = true;
+            this.move_box = Some(bounds);
+            this.xform = Affine::IDENTITY;
             // Re-render the tiles under the selection without it, then draw it on its own layer.
             this.invalidate(bounds.inflate(2.0, 2.0));
             this.request_overlay(bounds.inflate(2.0, 2.0));
@@ -804,6 +862,18 @@ impl qobject::Backend {
     }
 
     pub fn commit_move(mut self: Pin<&mut Self>, dx: f64, dy: f64) {
+        self.as_mut()
+            .finish_drag(Affine::translate((dx, dy)), dx.hypot(dy) < 1e-9);
+    }
+
+    pub fn commit_transform(mut self: Pin<&mut Self>) {
+        let xf = self.xform;
+        self.as_mut().finish_drag(xf, xf == Affine::IDENTITY);
+    }
+
+    /// End a drag: apply `xf` to the selection as one undo step, or, if nothing
+    /// changed, restore the tiles hidden while it was dragged.
+    fn finish_drag(mut self: Pin<&mut Self>, xf: Affine, unchanged: bool) {
         {
             let this = self.as_mut().rust_mut().get_mut();
             if !this.move_active {
@@ -814,18 +884,73 @@ impl qobject::Backend {
                 .as_ref()
                 .and_then(|e| this.selection.bounds(&e.doc));
             this.end_move();
-            if dx.hypot(dy) < 1e-9 {
-                // Nothing moved: put the original tiles back.
+            this.move_box = None;
+            this.xform = Affine::IDENTITY;
+            if unchanged || !xf.is_finite() {
                 if let Some(b) = bounds {
                     this.after_edit(Some(b.inflate(2.0, 2.0)));
                 }
             } else if let Some(ed) = this.editor.as_mut() {
-                let cmd = ed.doc.move_command(this.selection.ids(), dx, dy);
+                let cmd = ed.doc.transform_command(this.selection.ids(), xf);
                 let dirty = ed.exec(cmd).ok().flatten();
                 this.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
             }
         }
+        self.as_mut().publish_transform();
         self.sync();
+    }
+
+    /// Mirror `xform` into the `xfA`..`xfF` properties for the QML overlay.
+    fn publish_transform(mut self: Pin<&mut Self>) {
+        let [a, b, c, d, e, f] = self.xform.as_coeffs();
+        self.as_mut().set_xf_a(a);
+        self.as_mut().set_xf_b(b);
+        self.as_mut().set_xf_c(c);
+        self.as_mut().set_xf_d(d);
+        self.as_mut().set_xf_e(e);
+        self.as_mut().set_xf_f(f);
+    }
+
+    pub fn hit_handle(&self, x: f64, y: f64, tol: f64, gap: f64) -> i32 {
+        let Some(ed) = self.editor.as_ref() else {
+            return -1;
+        };
+        let Some(b) = self.selection.bounds(&ed.doc) else {
+            return -1;
+        };
+        handles::hit_handle(b, Point::new(x, y), tol, gap).map_or(-1, Handle::index)
+    }
+
+    pub fn update_transform(
+        mut self: Pin<&mut Self>,
+        handle: i32,
+        from_x: f64,
+        from_y: f64,
+        to_x: f64,
+        to_y: f64,
+        flags: i32,
+    ) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            let (Some(b), Some(h)) = (this.move_box, Handle::from_index(handle)) else {
+                return;
+            };
+            if !this.move_active {
+                return;
+            }
+            let opts = DragOpts {
+                constrain: flags & FLAG_CONSTRAIN != 0,
+                from_center: flags & FLAG_FROM_CENTER != 0,
+            };
+            this.xform = handles::drag_transform(
+                b,
+                h,
+                Point::new(from_x, from_y),
+                Point::new(to_x, to_y),
+                opts,
+            );
+        }
+        self.publish_transform();
     }
 
     pub fn delete_selection(mut self: Pin<&mut Self>) {
@@ -936,8 +1061,8 @@ impl qobject::Backend {
         )
     }
 
-    pub fn screenshot_drag(&self) -> bool {
-        std::env::var_os("ZARA_SHOT_DRAG").is_some()
+    pub fn screenshot_drag(&self) -> QString {
+        QString::from(std::env::var("ZARA_SHOT_DRAG").unwrap_or_default().as_str())
     }
 
     pub fn screenshot_zoom(&self) -> i32 {

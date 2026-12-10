@@ -4,6 +4,7 @@
 mod command;
 mod doc;
 mod file;
+pub mod handles;
 mod model;
 mod scene;
 mod selection;
