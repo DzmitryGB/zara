@@ -252,6 +252,9 @@ ApplicationWindow {
         // Middle button pans.
         DragHandler {
             id: pan
+            // Mouse only: a touch drag belongs to the tools (and the pinch), and this handler
+            // would otherwise steal it from them.
+            acceptedDevices: PointerDevice.Mouse
             acceptedButtons: Qt.MiddleButton
             target: null
             property real lastX: 0
@@ -276,6 +279,46 @@ ApplicationWindow {
                     canvas.zoomAt(steps, point.position.x, point.position.y)
                 }
             }
+        }
+
+        // Two fingers (touchscreen) or a touchpad pinch: zoom about the midpoint between the
+        // fingers while it moves with them, so the drawing follows the fingers. Zoom comes in
+        // the same quarter-octave steps as the wheel; the soft preview fills in between.
+        PinchHandler {
+            id: pinch
+            target: null
+            acceptedDevices: PointerDevice.TouchScreen | PointerDevice.TouchPad
+            minimumPointCount: 2
+            maximumPointCount: 2
+            dragThreshold: 2                    // start almost at once: little movement is lost
+            property int appliedSteps: 0
+            property real lastX: 0
+            property real lastY: 0
+            onActiveChanged: {
+                if (active) {
+                    tool.abortGesture()         // a finger that had started a tool action stops it
+                    appliedSteps = 0
+                    // Count from where the midpoint first landed, not from where the gesture
+                    // crossed its threshold, so the first bit of movement isn't lost.
+                    lastX = centroid.pressPosition.x
+                    lastY = centroid.pressPosition.y
+                    follow()
+                }
+            }
+            function follow() {
+                if (!active) return
+                canvas.panBy(centroid.position.x - lastX, centroid.position.y - lastY)
+                lastX = centroid.position.x
+                lastY = centroid.position.y
+                if (activeScale <= 0) return
+                var steps = Math.round(4 * Math.log(activeScale) / Math.LN2)
+                if (steps !== appliedSteps) {
+                    canvas.zoomAt(steps - appliedSteps, centroid.position.x, centroid.position.y)
+                    appliedSteps = steps
+                }
+            }
+            onCentroidChanged: follow()
+            onActiveScaleChanged: follow()
         }
 
         // The selection tool: click, shift-click, rubber band, drag to move, and the
@@ -477,7 +520,31 @@ ApplicationWindow {
                 handle = -1
                 dragging = false
             }
-            onCanceled: { mode = -1; handle = -1; dragging = false }
+            // Stop whatever the pointer had started, without leaving a trace: a move or
+            // transform in progress is dropped (the objects stay where they were), a shape
+            // preview or guide disappears, a pen tap loses its anchor, a node drag is undone.
+            // Used when a second finger turns the touch into a pinch, or the grab is lost.
+            function abortGesture() {
+                if ((mode === 1 || mode === 2) && dragging) {
+                    backend.commitMove(0, 0)               // unchanged: restores the hidden tiles
+                    shown = [1, 0, 0, 1, 0, 0]
+                    canvas.setOverlayTransform(1, 0, 0, 1, 0, 0)
+                    if (backend.busy) finishing = true
+                    else canvas.clearOverlay()
+                } else if (mode === 3) {
+                    backend.clearGuides()
+                } else if (mode === 6) {
+                    backend.penRelease()
+                    backend.penBackspace()
+                } else if (mode === 7) {
+                    backend.nodeRelease()
+                    if (dragging) backend.undo()
+                }
+                mode = -1
+                handle = -1
+                dragging = false
+            }
+            onCanceled: abortGesture()
         }
 
         Connections {
@@ -929,6 +996,141 @@ ApplicationWindow {
                 console.log("boolcheck cleaned up: objects=" + backend.objectCount + " modified=" + backend.modified)
             } else if (stage === 4 + 2 * ops.length) {
                 stage++
+                save("end", null)
+            }
+        }
+
+        // Touch: inject real touch sequences through QtTest (loaded only here, so the app itself
+        // needs no test module). Each gesture is played one frame per timer tick, like a real
+        // finger; injecting it all at once would let Qt coalesce the moves into a single jump.
+        property var touch: null
+        property var gframes: null        // frames of [op, finger, x, y]
+        property int gi: 0
+        property var gseq: null
+        // Play the next frame; true once the gesture (frames, then lift) is finished.
+        function gplay() {
+            if (gi === 0) gseq = touch.touchEvent(canvas)
+            if (gi < gframes.length) {
+                var fr = gframes[gi++]
+                for (var k = 0; k < fr.length; k++) {
+                    var e = fr[k]
+                    if (e[0] === "press") gseq.press(e[1], canvas, e[2], e[3])
+                    else gseq.move(e[1], canvas, e[2], e[3])
+                }
+                gseq.commit()
+                return false
+            }
+            for (var f in gend) gseq.release(f, canvas, gend[f][0], gend[f][1])
+            gseq.commit()
+            gi = 0; gframes = null
+            return true
+        }
+        property var gend: ({})
+        // Frames for fingers 0 and 1 moving linearly between two configurations over n steps.
+        function fingersFrames(a0, b0, a1, b1, n) {
+            var out = [[["press", 0, a0[0], a0[1]], ["press", 1, b0[0], b0[1]]]]
+            for (var s = 1; s <= n; s++) {
+                var t = s / n
+                out.push([["move", 0, a0[0] + (a1[0] - a0[0]) * t, a0[1] + (a1[1] - a0[1]) * t],
+                          ["move", 1, b0[0] + (b1[0] - b0[0]) * t, b0[1] + (b1[1] - b0[1]) * t]])
+            }
+            gend = { "0": a1, "1": b1 }
+            return out
+        }
+        property var gcheck: null         // state captured before a gesture, for its report
+        function pinchScript() {
+            var cx = canvas.width / 2, cy = canvas.height / 2
+            function worldAt(x, y) { return [canvas.worldX(x), canvas.worldY(y)] }
+            function offBy(w, x, y) {       // how far (px) world point w is from screen point (x, y)
+                return Math.hypot((canvas.worldX(x) - w[0]) * canvas.scale, (canvas.worldY(y) - w[1]) * canvas.scale)
+            }
+            // While a gesture is playing, keep going every tick; otherwise wait for rendering.
+            if (gframes !== null) { gplay(); return }
+            if (!idle()) return
+            if (stage === 0) {
+                touch = Qt.createQmlObject('import QtQuick; import QtTest; TestCase { when: false }', root, "touch")
+                backend.newDocument()
+                backend.createShape(0, canvas.worldX(cx - 200), canvas.worldY(cy - 100), canvas.worldX(cx - 40), canvas.worldY(cy + 60), 0)
+                backend.createShape(1, canvas.worldX(cx + 40), canvas.worldY(cy - 100), canvas.worldX(cx + 200), canvas.worldY(cy + 60), 0)
+                stage = 1
+            } else if (stage === 1) {
+                stage = 2
+                save("start", null, true)
+            } else if (stage === 2) {
+                // Spread two fingers from 100 px to 400 px apart (4x), centred on the view.
+                gcheck = { z: canvas.zoomIndex, w: worldAt(cx, cy) }
+                gframes = fingersFrames([cx - 50, cy], [cx + 50, cy], [cx - 200, cy], [cx + 200, cy], 20)
+                stage = 3
+            } else if (stage === 3) {
+                console.log("pinchcheck spread 4x: zoomIndex " + gcheck.z + " -> " + canvas.zoomIndex
+                            + " (4 steps per octave, so +8), pinch.active=" + pinch.active)
+                console.log("pinchcheck midpoint held: world point under it is off by "
+                            + offBy(gcheck.w, cx, cy).toFixed(2) + " px")
+                stage = 4
+            } else if (stage === 4) {
+                stage = 5
+                save("zoomed", null, true)
+            } else if (stage === 5) {
+                // Squeeze from 300 px to 100 px apart (1/3) while both fingers drift right and down.
+                gcheck = { z: canvas.zoomIndex, w: worldAt(cx, cy) }
+                gframes = fingersFrames([cx - 150, cy], [cx + 150, cy], [cx + 50, cy + 80], [cx + 150, cy + 80], 20)
+                stage = 6
+            } else if (stage === 6) {
+                console.log("pinchcheck squeeze 3x while drifting: zoomIndex " + gcheck.z + " -> " + canvas.zoomIndex
+                            + " (expect -6)")
+                console.log("pinchcheck drawing follows the fingers: world point first under the midpoint is now off by "
+                            + offBy(gcheck.w, cx + 100, cy + 80).toFixed(2) + " px from the midpoint's new position")
+                stage = 7
+            } else if (stage === 7) {
+                // Same spacing, both fingers move together: a pure pan.
+                gcheck = { z: canvas.zoomIndex, w: worldAt(cx, cy) }
+                gframes = fingersFrames([cx - 40, cy], [cx + 40, cy], [cx + 56, cy + 40], [cx + 136, cy + 40], 16)
+                stage = 8
+            } else if (stage === 8) {
+                console.log("pinchcheck two-finger pan: zoomIndex " + gcheck.z + " -> " + canvas.zoomIndex
+                            + " (expect unchanged); world point under the start midpoint is off by "
+                            + offBy(gcheck.w, cx + 96, cy + 40).toFixed(2) + " px from where the midpoint went")
+                root.fitAll()
+                stage = 9
+            } else if (stage === 9) {
+                // Control: one finger alone drags a selected shape (touch is mouse for the tools).
+                backend.selectAll()
+                var hx = canvas.width * 0.3, hy = canvas.height * 0.5
+                gcheck = { x: backend.selX }
+                gend = { "0": [hx + 60, hy] }
+                var fr = [[["press", 0, hx, hy]]]
+                for (var c = 1; c <= 12; c++) fr.push([["move", 0, hx + 5 * c, hy]])
+                gframes = fr
+                stage = 10
+            } else if (stage === 10) {
+                console.log("pinchcheck one finger drags: selection moved by " + (backend.selX - gcheck.x).toFixed(1)
+                            + " world units (60 px = " + (60 / canvas.scale).toFixed(1) + ")")
+                backend.undo()
+                stage = 11
+            } else if (stage === 11) {
+                // One finger starts dragging, then a second lands and they pinch: the drag is dropped.
+                backend.selectAll()
+                var gx = canvas.width * 0.3, gy = canvas.height * 0.5
+                gcheck = { x: backend.selX, y: backend.selY, undo: backend.canUndo, z: canvas.zoomIndex }
+                var f2 = [[["press", 0, gx, gy]]]
+                for (var m = 1; m <= 6; m++) f2.push([["move", 0, gx + 6 * m, gy + 3 * m]])
+                var p0 = [gx + 36, gy + 18], p1 = [cx + 120, cy]
+                f2.push([["press", 1, p1[0], p1[1]]])
+                for (var n = 1; n <= 12; n++)
+                    f2.push([["move", 0, p0[0] - 6 * n, p0[1]], ["move", 1, p1[0] + 6 * n, p1[1]]])
+                gend = { "0": [p0[0] - 72, p0[1]], "1": [p1[0] + 72, p1[1]] }
+                gframes = f2
+                stage = 12
+            } else if (stage === 12) {
+                console.log("pinchcheck interrupted drag: tool.mode=" + tool.mode + " dragging=" + tool.dragging
+                            + ", zoomIndex " + gcheck.z + " -> " + canvas.zoomIndex)
+                console.log("pinchcheck nothing was moved: selection box shifted by (" + (backend.selX - gcheck.x).toFixed(3)
+                            + ", " + (backend.selY - gcheck.y).toFixed(3) + ") in world units while the view changed zoom; canUndo "
+                            + gcheck.undo + " -> " + backend.canUndo)
+                stage = 13
+            } else if (stage === 13) {
+                stage = 14
+                while (backend.canUndo) backend.undo()      // back to the empty document, so quitting asks nothing
                 save("end", null)
             }
         }
@@ -1404,6 +1606,7 @@ ApplicationWindow {
             if (kind === "bool") { boolScript(); return }
             if (kind === "paths") { pathsScript(); return }
             if (kind === "svg") { svgScript(); return }
+            if (kind === "pinch") { pinchScript(); return }
             var xform = kind === "scale" || kind === "rotate"
             if (stage === 0) {                       // wait for the first full render, then select
                 quiet = idle() ? quiet + 1 : 0
