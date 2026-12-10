@@ -121,7 +121,7 @@ Item {
         Grid {
             rows: 2; columns: Math.ceil(parent.width / 7)
             Repeater {
-                model: 2 * Math.ceil(alphaBar.width / 7)
+                model: Math.max(0, 2 * Math.ceil(alphaBar.width / 7))
                 Rectangle {
                     width: 7; height: 7
                     color: ((index % Math.ceil(alphaBar.width / 7)) + Math.floor(index / Math.ceil(alphaBar.width / 7))) % 2 ? "#c8c8c8" : "#ffffff"
