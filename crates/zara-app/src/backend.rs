@@ -74,6 +74,12 @@ pub mod qobject {
         #[qproperty(f64, pv_x1, cxx_name = "pvX1")]
         #[qproperty(f64, pv_y1, cxx_name = "pvY1")]
         /// Layers, topmost first, as JSON: `[{"id", "name", "visible", "count", "active"}]`.
+        /// The pen path being drawn as SVG path data in world coordinates, including the
+        /// rubber-band segment to the cursor. Empty when no path is open.
+        #[qproperty(QString, pen_svg, cxx_name = "penSvg")]
+        /// Its anchors for drawing markers: `[[x, y, inX, inY, outX, outY], ...]` (absolute).
+        #[qproperty(QString, pen_anchors, cxx_name = "penAnchors")]
+        #[qproperty(bool, pen_closable, cxx_name = "penClosable")]
         #[qproperty(QString, layers_json, cxx_name = "layersJson")]
         #[qproperty(QString, style_fill, cxx_name = "styleFill")]
         #[qproperty(bool, style_fill_on, cxx_name = "styleFillOn")]
@@ -239,6 +245,39 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setStrokeWidth"]
         fn set_stroke_width(self: Pin<&mut Backend>, width: f64);
+
+        /// Pen tool. `penPress` adds an anchor (or closes the path when `x, y` is on the
+        /// first anchor, returning true when that finished it); `penDrag` pulls out the
+        /// new anchor's handles; `penRelease` ends the drag; `penHover` moves the
+        /// rubber-band preview; `penFinish` commits an open path; `penCancel` discards it;
+        /// `penBackspace` removes the last anchor.
+        #[qinvokable]
+        #[cxx_name = "penPress"]
+        fn pen_press(self: Pin<&mut Backend>, x: f64, y: f64, tol: f64) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "penDrag"]
+        fn pen_drag(self: Pin<&mut Backend>, x: f64, y: f64);
+
+        #[qinvokable]
+        #[cxx_name = "penRelease"]
+        fn pen_release(self: Pin<&mut Backend>);
+
+        #[qinvokable]
+        #[cxx_name = "penHover"]
+        fn pen_hover(self: Pin<&mut Backend>, x: f64, y: f64, tol: f64);
+
+        #[qinvokable]
+        #[cxx_name = "penFinish"]
+        fn pen_finish(self: Pin<&mut Backend>);
+
+        #[qinvokable]
+        #[cxx_name = "penCancel"]
+        fn pen_cancel(self: Pin<&mut Backend>);
+
+        #[qinvokable]
+        #[cxx_name = "penBackspace"]
+        fn pen_backspace(self: Pin<&mut Backend>);
 
         /// Add an empty layer on top and make it the layer new shapes go on.
         #[qinvokable]
@@ -434,6 +473,12 @@ pub struct BackendRust {
     pv_y0: f64,
     pv_x1: f64,
     pv_y1: f64,
+    pen_svg: QString,
+    pen_anchors: QString,
+    pen_closable: bool,
+    /// The path being drawn with the pen, and the anchor whose handles a drag is pulling.
+    pen: zara_doc::pen::PenPath,
+    pen_dragging: Option<usize>,
     layers_json: QString,
     /// The layer new shapes go on; the top layer if unset or gone.
     active_layer: Option<zara_doc::ObjId>,
@@ -567,6 +612,11 @@ impl Default for BackendRust {
             pv_y0: 0.0,
             pv_x1: 0.0,
             pv_y1: 0.0,
+            pen_svg: QString::default(),
+            pen_anchors: QString::default(),
+            pen_closable: false,
+            pen: zara_doc::pen::PenPath::new(),
+            pen_dragging: None,
             layers_json: QString::default(),
             active_layer: None,
             style_fill: QString::default(),
@@ -1183,6 +1233,124 @@ impl qobject::Backend {
                 k.width = w;
             }
         });
+    }
+
+    /// Publish the pen path (with a rubber band to `cursor`, if given) to the UI.
+    fn pen_refresh(mut self: Pin<&mut Self>, cursor: Option<Point>, tol: f64) {
+        let (svg, anchors, closable) = {
+            let pen = &self.pen;
+            let svg = match cursor {
+                Some(c) if !pen.is_empty() && !pen.closed => pen.preview(c).to_svg(),
+                _ => pen.to_bezpath().to_svg(),
+            };
+            let anchors: Vec<[f64; 6]> = pen
+                .anchors
+                .iter()
+                .map(|a| {
+                    let (i, o) = (a.control_in(), a.control_out());
+                    [a.pos.x, a.pos.y, i.x, i.y, o.x, o.y]
+                })
+                .collect();
+            let closable = cursor.is_some_and(|c| pen.hits_start(c, tol));
+            (
+                svg,
+                serde_json::to_string(&anchors).unwrap_or_default(),
+                closable,
+            )
+        };
+        self.as_mut().set_pen_svg(QString::from(svg.as_str()));
+        self.as_mut()
+            .set_pen_anchors(QString::from(anchors.as_str()));
+        self.as_mut().set_pen_closable(closable);
+    }
+
+    /// Add the finished pen path to the document and select it.
+    fn pen_commit(mut self: Pin<&mut Self>) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            let path = std::mem::take(&mut this.pen);
+            this.pen_dragging = None;
+            let (Some(shape), Some(layer)) = (tools::shape_from_pen(&path), this.target_layer())
+            else {
+                return;
+            };
+            let Some(ed) = this.editor.as_mut() else {
+                return;
+            };
+            let Ok((id, dirty)) = ed.add_shape(layer, shape) else {
+                return;
+            };
+            this.selection.set(&[id]);
+            if !this.append_to_scene(id) {
+                this.rebuild_scene();
+            }
+            if let Some(d) = dirty {
+                this.invalidate(d.inflate(2.0, 2.0));
+            }
+            this.request_tiles();
+        }
+        self.as_mut().pen_refresh(None, 0.0);
+        self.sync();
+    }
+
+    pub fn pen_press(mut self: Pin<&mut Self>, x: f64, y: f64, tol: f64) -> bool {
+        let p = Point::new(x, y);
+        let closes = self.pen.hits_start(p, tol);
+        if closes {
+            self.as_mut().rust_mut().get_mut().pen.close();
+            self.as_mut().pen_commit();
+            return true;
+        }
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            let i = this.pen.push(p);
+            this.pen_dragging = Some(i);
+        }
+        self.pen_refresh(Some(p), tol);
+        false
+    }
+
+    pub fn pen_drag(mut self: Pin<&mut Self>, x: f64, y: f64) {
+        let cursor = Point::new(x, y);
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            let Some(i) = this.pen_dragging else { return };
+            let drag = cursor - this.pen.anchors[i].pos;
+            this.pen.set_drag(i, drag);
+        }
+        self.pen_refresh(Some(cursor), 0.0);
+    }
+
+    pub fn pen_release(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().get_mut().pen_dragging = None;
+    }
+
+    pub fn pen_hover(self: Pin<&mut Self>, x: f64, y: f64, tol: f64) {
+        if !self.pen.is_empty() {
+            self.pen_refresh(Some(Point::new(x, y)), tol);
+        }
+    }
+
+    pub fn pen_finish(self: Pin<&mut Self>) {
+        if self.pen.is_valid() {
+            self.pen_commit();
+        } else {
+            self.pen_cancel();
+        }
+    }
+
+    pub fn pen_cancel(mut self: Pin<&mut Self>) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            this.pen = zara_doc::pen::PenPath::new();
+            this.pen_dragging = None;
+        }
+        self.pen_refresh(None, 0.0);
+    }
+
+    pub fn pen_backspace(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().get_mut().pen.pop();
+        self.pen_refresh(None, 0.0);
     }
 
     pub fn add_layer(mut self: Pin<&mut Self>) {

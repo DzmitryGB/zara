@@ -157,3 +157,44 @@ fn control_bounds_include_the_handles() {
     let b = p.control_bounds().unwrap();
     assert_eq!((b.x0, b.y0, b.x1, b.y1), (20.0, 30.0, 80.0, 70.0));
 }
+
+#[test]
+fn a_finished_path_becomes_an_object_placed_at_its_first_anchor() {
+    use zara_doc::tools::shape_from_pen;
+    use zara_doc::{Editor, Kind, Paint};
+    let mut p = PenPath::new();
+    assert!(shape_from_pen(&p).is_none());
+    p.push(pt(100.0, 50.0));
+    assert!(shape_from_pen(&p).is_none(), "one anchor is not a path");
+    p.push(pt(140.0, 50.0));
+    let open = shape_from_pen(&p).unwrap();
+    assert!(
+        open.style.fill.is_none() && open.style.stroke.is_some(),
+        "open paths are stroked only"
+    );
+    p.push(pt(140.0, 90.0));
+    p.close();
+    let closed = shape_from_pen(&p).unwrap();
+    assert!(matches!(closed.style.fill, Some(Paint::Solid(_))));
+
+    // Added to a document, the world-space outline is where it was drawn.
+    let mut ed = Editor::new();
+    let layer = ed.doc.roots()[0];
+    let (id, _) = ed.add_shape(layer, closed).unwrap();
+    assert!(matches!(ed.doc.node(id).unwrap().kind, Kind::Path(_)));
+    let b = ed.doc.bounds_of(id).unwrap();
+    assert!(
+        (b.x0 - 99.5).abs() < 1e-6 && (b.x1 - 140.5).abs() < 1e-6,
+        "{b:?}"
+    );
+    assert_eq!(
+        ed.doc.hit_test(pt(135.0, 60.0), 0.0),
+        Some(id),
+        "the interior is filled"
+    );
+    assert_eq!(
+        ed.doc.hit_test(pt(100.0, 90.0), 0.0),
+        None,
+        "outside the triangle"
+    );
+}

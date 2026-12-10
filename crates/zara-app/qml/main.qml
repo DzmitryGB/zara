@@ -15,6 +15,8 @@ ApplicationWindow {
 
     // The active tool: -1 select, 0 rectangle, 1 ellipse, 2 line, 3 hand, 4 zoom.
     property int activeTool: -1
+    // Leaving the pen tool with a path half drawn keeps what was drawn.
+    onActiveToolChanged: if (activeTool !== 5 && backend.penSvg !== "") backend.penFinish()
     // Space held: the hand tool, whatever tool is active.
     property bool spaceDown: false
 
@@ -236,7 +238,7 @@ ApplicationWindow {
                 default: return Qt.ArrowCursor
                 }
             }
-            // -1 = idle, 0 = rubber band, 1 = move, 2 = scale or rotate handle, 3 = drawing a shape, 4 = hand pan, 5 = zoom
+            // -1 = idle, 0 = rubber band, 1 = move, 2 = scale or rotate handle, 3 = drawing a shape, 4 = hand pan, 5 = zoom, 6 = pen
             property int mode: -1
             property int handle: -1             // handle being dragged (0-7 scale, 8 rotate)
             property int hoverHandle: -1
@@ -291,6 +293,12 @@ ApplicationWindow {
                 forceActiveFocus()
                 if (toolNow === 3) { mode = 4; return }     // hand: drag pans
                 if (toolNow === 4) { mode = 5; return }     // zoom: click zooms, drag zooms to a box
+                if (toolNow === 5) {                        // pen: click adds a corner, drag pulls out handles
+                    mode = 6
+                    var closed = backend.penPress(canvas.worldX(m.x), canvas.worldY(m.y), worldTol())
+                    if (closed) mode = -1
+                    return
+                }
                 if (toolNow >= 0) {                         // a shape tool: the drag draws a new shape
                     mode = 3
                     return
@@ -307,11 +315,18 @@ ApplicationWindow {
             }
             onPositionChanged: (m) => {
                 if (!pressed) {
+                    if (toolNow === 5) backend.penHover(canvas.worldX(m.x), canvas.worldY(m.y), worldTol())
                     hoverHandle = backend.selectionCount > 0
                         ? backend.hitHandle(canvas.worldX(m.x), canvas.worldY(m.y), worldTol(), worldGap()) : -1
                     return
                 }
                 if (mode < 0) return
+                if (mode === 6) {
+                    if (!dragging && Math.hypot(m.x - startX, m.y - startY) < 3) return   // still a click
+                    dragging = true
+                    backend.penDrag(canvas.worldX(m.x), canvas.worldY(m.y))
+                    return
+                }
                 if (mode === 4) {
                     canvas.panBy(m.x - curX, m.y - curY)
                     curX = m.x
@@ -349,7 +364,9 @@ ApplicationWindow {
                 applyOverlay()
             }
             onReleased: (m) => {
-                if ((mode === 1 || mode === 2) && dragging) {
+                if (mode === 6) {
+                    backend.penRelease()
+                } else if ((mode === 1 || mode === 2) && dragging) {
                     if (mode === 1) {
                         backend.commitMove(backend.mvDx, backend.mvDy)
                     } else {
@@ -553,6 +570,61 @@ ApplicationWindow {
             }
         }
 
+        // The pen path being drawn: outline with the rubber band, then anchors and handles.
+        Item {
+            id: pen
+            anchors.fill: parent
+            visible: backend.penSvg !== ""
+            readonly property real s: canvas.scale
+            readonly property real ox: canvas.panX / canvas.dpr
+            readonly property real oy: canvas.panY / canvas.dpr
+            readonly property var pts: backend.penAnchors === "" ? [] : JSON.parse(backend.penAnchors)
+
+            Shape {
+                transform: [Scale { xScale: pen.s; yScale: pen.s }, Translate { x: -pen.ox; y: -pen.oy }]
+                ShapePath {
+                    strokeColor: "#1e3250"
+                    strokeWidth: 1.5 / pen.s
+                    fillColor: "#204a90d9"
+                    PathSvg { path: backend.penSvg }
+                }
+            }
+            Repeater {
+                model: pen.pts
+                delegate: Item {
+                    required property var modelData
+                    required property int index
+                    readonly property real ax: modelData[0] * pen.s - pen.ox
+                    readonly property real ay: modelData[1] * pen.s - pen.oy
+                    readonly property real ix: modelData[2] * pen.s - pen.ox
+                    readonly property real iy: modelData[3] * pen.s - pen.oy
+                    readonly property real ex: modelData[4] * pen.s - pen.ox
+                    readonly property real ey: modelData[5] * pen.s - pen.oy
+                    readonly property bool smooth: Math.abs(ix - ax) + Math.abs(iy - ay) > 0.5
+                    // Handle lines and ends.
+                    Shape {
+                        visible: smooth
+                        ShapePath {
+                            strokeColor: "#6080b0"; strokeWidth: 1; fillColor: "transparent"
+                            startX: ix; startY: iy
+                            PathLine { x: ex; y: ey }
+                        }
+                    }
+                    Rectangle { visible: smooth; x: ix - 3; y: iy - 3; width: 6; height: 6; radius: 3; color: "white"; border.color: "#2979ff" }
+                    Rectangle { visible: smooth; x: ex - 3; y: ey - 3; width: 6; height: 6; radius: 3; color: "white"; border.color: "#2979ff" }
+                    // The anchor: the first one grows and turns green when a click would close the path.
+                    Rectangle {
+                        readonly property bool closing: index === 0 && backend.penClosable
+                        x: ax - width / 2; y: ay - height / 2
+                        width: closing ? 12 : 8; height: width
+                        color: closing ? "#2ecc71" : (index === pen.pts.length - 1 ? "#2979ff" : "white")
+                        border.color: closing ? "#1b8a4b" : "#2979ff"
+                        border.width: 1.5
+                    }
+                }
+            }
+        }
+
         // Rubber band.
         Rectangle {
             visible: (tool.mode === 0 || tool.mode === 5) && tool.dragging
@@ -578,6 +650,7 @@ ApplicationWindow {
                 { name: "Rectangle", tool: 0, key: "R" },
                 { name: "Ellipse", tool: 1, key: "E" },
                 { name: "Line", tool: 2, key: "L" },
+                { name: "Pen", tool: 5, key: "P" },
                 { name: "Hand", tool: 3, key: "H" },
                 { name: "Zoom", tool: 4, key: "Z" }
             ]
@@ -601,6 +674,9 @@ ApplicationWindow {
     Shortcut { sequence: "R"; onActivated: root.activeTool = 0 }
     Shortcut { sequence: "E"; onActivated: root.activeTool = 1 }
     Shortcut { sequence: "L"; onActivated: root.activeTool = 2 }
+    Shortcut { sequence: "P"; onActivated: root.activeTool = 5 }
+    Shortcut { sequences: ["Return", "Enter"]; enabled: backend.penSvg !== ""; onActivated: backend.penFinish() }
+    Shortcut { sequence: "Backspace"; enabled: backend.penSvg !== ""; onActivated: backend.penBackspace() }
     Shortcut { sequence: "H"; onActivated: root.activeTool = 3 }
     Shortcut { sequence: "Z"; onActivated: root.activeTool = 4 }
 
@@ -616,7 +692,7 @@ ApplicationWindow {
     Shortcut { sequence: "Shift+Up"; enabled: !tool.dragging; onActivated: backend.nudge(0, -10) }
     Shortcut { sequence: "Shift+Down"; enabled: !tool.dragging; onActivated: backend.nudge(0, 10) }
 
-    Shortcut { sequences: ["Escape"]; onActivated: { if (root.activeTool >= 0) root.activeTool = -1; else backend.clearSelection() } }
+    Shortcut { sequences: ["Escape"]; onActivated: { if (backend.penSvg !== "") backend.penCancel(); else if (root.activeTool >= 0) root.activeTool = -1; else backend.clearSelection() } }
 
     Label {
         anchors { left: parent.left; bottom: parent.bottom; margins: 8 }
@@ -669,6 +745,44 @@ ApplicationWindow {
                 save("", null)
             }
         }
+        // Pen: click a corner, click-drag a smooth anchor, click a third, hover, then close on
+        // the first anchor. Checks the preview, the committed shape, and that undo removes it.
+        function penScript() {
+            if (!idle()) return
+            function X(f) { return canvas.worldX(canvas.width * f) }
+            function Y(f) { return canvas.worldY(canvas.height * f) }
+            var tol = 7 / canvas.scale
+            if (stage === 0) {
+                stage = 1
+                save("before", null, true)
+            } else if (stage === 1) {
+                root.activeTool = 5
+                backend.penPress(X(0.25), Y(0.7), tol); backend.penRelease()
+                backend.penPress(X(0.5), Y(0.25), tol); backend.penDrag(X(0.62), Y(0.25)); backend.penRelease()
+                backend.penPress(X(0.75), Y(0.7), tol); backend.penRelease()
+                backend.penHover(X(0.254), Y(0.703), tol)
+                console.log("pencheck drawing: closable=" + backend.penClosable + " anchors=" + backend.penAnchors)
+                stage = 2
+            } else if (stage === 2) {
+                stage = 3
+                save("drawing", function() {
+                    var n = backend.objectCount
+                    var finished = backend.penPress(X(0.25), Y(0.7), tol)
+                    console.log("pencheck closed: finished=" + finished + " objects " + n + " -> " + backend.objectCount
+                                + " selected=" + backend.selectionCount + " penSvg='" + backend.penSvg + "'")
+                })
+            } else if (stage === 3) {
+                stage = 4
+                save("after", function() {
+                    backend.undo()
+                    console.log("pencheck undone: objects=" + backend.objectCount + " modified=" + backend.modified)
+                })
+            } else if (stage === 4) {
+                stage = 5
+                save("undone", null)
+            }
+        }
+
         // Layers: add, draw on the new one, hide and show the demo layer, reorder, rename,
         // then undo all six edits and check the picture is exactly as it started.
         function layersScript() {
@@ -908,6 +1022,7 @@ ApplicationWindow {
             if (kind === "file") { fileScript(); return }
             if (kind === "style") { styleScript(); return }
             if (kind === "layers") { layersScript(); return }
+            if (kind === "pen") { penScript(); return }
             var xform = kind === "scale" || kind === "rotate"
             if (stage === 0) {                       // wait for the first full render, then select
                 quiet = idle() ? quiet + 1 : 0

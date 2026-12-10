@@ -102,6 +102,29 @@ pub fn shape_from_drag(tool: ShapeTool, a: Point, b: Point, o: ShapeOpts) -> Opt
     }
 }
 
+/// The object for a finished pen path: closed paths get the default fill and outline,
+/// open ones only a stroke. `None` if the path is too short to draw.
+pub fn shape_from_pen(path: &crate::pen::PenPath) -> Option<NewShape> {
+    if !path.is_valid() {
+        return None;
+    }
+    let bez = path.to_bezpath();
+    let origin = path.anchors[0].pos;
+    // Store the path relative to its first anchor so moving the object is a pure translate.
+    let local = Affine::translate(-origin.to_vec2()) * bez;
+    Some(NewShape {
+        kind: Kind::Path(local),
+        transform: Affine::translate(origin.to_vec2()),
+        style: Style {
+            fill: path.closed.then_some(Paint::Solid(DEFAULT_FILL)),
+            stroke: Some(Stroke::solid(
+                DEFAULT_STROKE,
+                if path.closed { 1.0 } else { 2.0 },
+            )),
+        },
+    })
+}
+
 /// The rectangle a drag from `a` to `b` describes.
 pub fn drag_rect(a: Point, b: Point, o: ShapeOpts) -> Rect {
     let mut d = b - a;

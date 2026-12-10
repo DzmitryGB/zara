@@ -97,7 +97,7 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0�
 
 ### M3 — Path editing (5 weeks)
 
-- [ ] Pen tool for Bézier paths
+- [x] Pen tool for Bézier paths
 - [ ] Node editing: add, delete, smooth/corner conversion, handle dragging
 - [ ] Boolean ops: union, subtract, intersect, exclude (i\_overlay on flattened paths, then a curve refit)
 - [ ] Join and break paths, reverse direction, object-to-path conversion
