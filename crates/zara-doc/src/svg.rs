@@ -183,13 +183,19 @@ impl Writer {
                     let _ = write!(s, " {prop}-opacity=\"{}\"", alpha(c[3]));
                 }
             }
-            Paint::Linear { p0, p1, stops } => {
+            Paint::Linear {
+                p0,
+                p1,
+                transform,
+                stops,
+            } => {
                 let body = format!(
-                    "linearGradient gradientUnits=\"userSpaceOnUse\" x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"",
+                    "linearGradient gradientUnits=\"userSpaceOnUse\" x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"{}",
                     num(p0.x),
                     num(p0.y),
                     num(p1.x),
-                    num(p1.y)
+                    num(p1.y),
+                    gradient_transform_attr(*transform)
                 );
                 let id = self.gradient("linearGradient", &body, stops);
                 let _ = write!(s, " {prop}=\"url(#{id})\"");
@@ -197,13 +203,15 @@ impl Writer {
             Paint::Radial {
                 center,
                 radius,
+                transform,
                 stops,
             } => {
                 let body = format!(
-                    "radialGradient gradientUnits=\"userSpaceOnUse\" cx=\"{}\" cy=\"{}\" r=\"{}\"",
+                    "radialGradient gradientUnits=\"userSpaceOnUse\" cx=\"{}\" cy=\"{}\" r=\"{}\"{}",
                     num(center.x),
                     num(center.y),
-                    num(*radius)
+                    num(*radius),
+                    gradient_transform_attr(*transform)
                 );
                 let id = self.gradient("radialGradient", &body, stops);
                 let _ = write!(s, " {prop}=\"url(#{id})\"");
@@ -289,6 +297,11 @@ fn transform_attr(t: Affine) -> String {
             num(f)
         )
     }
+}
+
+/// ` gradientTransform="…"` for a non-identity gradient transform.
+fn gradient_transform_attr(t: Affine) -> String {
+    transform_attr(t).replace(" transform=", " gradientTransform=")
 }
 
 fn path_data(p: &BezPath) -> String {

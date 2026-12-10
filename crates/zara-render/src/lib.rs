@@ -677,6 +677,7 @@ mod tests {
     #[test]
     fn linear_gradient_runs_left_to_right_and_follows_the_transform() {
         let grad = Paint::Linear {
+            transform: Affine::IDENTITY,
             p0: crate::kurbo::Point::new(0.0, 0.0),
             p1: crate::kurbo::Point::new(100.0, 0.0),
             stops: vec![
@@ -718,6 +719,7 @@ mod tests {
     #[test]
     fn radial_gradient_starts_at_the_centre_colour() {
         let grad = Paint::Radial {
+            transform: Affine::IDENTITY,
             center: crate::kurbo::Point::new(50.0, 50.0),
             radius: 50.0,
             stops: vec![
@@ -789,6 +791,7 @@ mod tests {
         assert_eq!(px(&buf, 50, 100), [0, 0, 200, 255]);
 
         let empty = Paint::Linear {
+            transform: Affine::IDENTITY,
             p0: crate::kurbo::Point::new(0.0, 0.0),
             p1: crate::kurbo::Point::new(1.0, 0.0),
             stops: vec![],

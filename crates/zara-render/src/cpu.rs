@@ -45,39 +45,55 @@ impl VelloCpuRenderer {
     /// Set the context paint; false if the paint draws nothing (e.g. no stops).
     fn set_paint(&mut self, paint: &Paint) -> bool {
         match paint {
-            Paint::Solid(c) => self.ctx.set_paint(color(*c)),
+            Paint::Solid(c) => {
+                self.ctx.reset_paint_transform();
+                self.ctx.set_paint(color(*c));
+            }
             Paint::Linear { stops: s, .. } | Paint::Radial { stops: s, .. } if s.is_empty() => {
                 return false;
             }
             Paint::Linear { stops: s, .. } | Paint::Radial { stops: s, .. } if s.len() == 1 => {
+                self.ctx.reset_paint_transform();
                 self.ctx.set_paint(color(s[0].color));
             }
-            Paint::Linear { p0, p1, stops: s } => self.ctx.set_paint(Gradient {
-                kind: LinearGradientPosition {
-                    start: *p0,
-                    end: *p1,
-                }
-                .into(),
-                stops: stops(s),
-                extend: Extend::Pad,
-                ..Default::default()
-            }),
+            Paint::Linear {
+                p0,
+                p1,
+                transform,
+                stops: s,
+            } => {
+                self.ctx.set_paint_transform(*transform);
+                self.ctx.set_paint(Gradient {
+                    kind: LinearGradientPosition {
+                        start: *p0,
+                        end: *p1,
+                    }
+                    .into(),
+                    stops: stops(s),
+                    extend: Extend::Pad,
+                    ..Default::default()
+                });
+            }
             Paint::Radial {
                 center,
                 radius,
+                transform,
                 stops: s,
-            } => self.ctx.set_paint(Gradient {
-                kind: RadialGradientPosition {
-                    start_center: *center,
-                    start_radius: 0.0,
-                    end_center: *center,
-                    end_radius: *radius as f32,
-                }
-                .into(),
-                stops: stops(s),
-                extend: Extend::Pad,
-                ..Default::default()
-            }),
+            } => {
+                self.ctx.set_paint_transform(*transform);
+                self.ctx.set_paint(Gradient {
+                    kind: RadialGradientPosition {
+                        start_center: *center,
+                        start_radius: 0.0,
+                        end_center: *center,
+                        end_radius: *radius as f32,
+                    }
+                    .into(),
+                    stops: stops(s),
+                    extend: Extend::Pad,
+                    ..Default::default()
+                });
+            }
         }
         true
     }

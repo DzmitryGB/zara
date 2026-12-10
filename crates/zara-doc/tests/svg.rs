@@ -252,6 +252,7 @@ fn identical_gradients_are_defined_once() {
     let mut ed = Editor::new();
     let l = ed.doc.roots()[0];
     let lin = |a: [u8; 4]| Paint::Linear {
+        transform: Affine::IDENTITY,
         p0: Point::new(0.0, 0.0),
         p1: Point::new(40.0, 0.0),
         stops: vec![
@@ -294,6 +295,7 @@ fn identical_gradients_are_defined_once() {
         Affine::translate((100.0, 80.0)),
         Style {
             fill: Some(Paint::Radial {
+                transform: Affine::IDENTITY,
                 center: Point::new(0.0, 0.0),
                 radius: 20.0,
                 stops: vec![
@@ -485,6 +487,7 @@ fn exported_svg_renders_like_the_document() {
         Affine::translate((-30.0, -30.0)),
         Style {
             fill: Some(Paint::Linear {
+                transform: Affine::IDENTITY,
                 p0: Point::new(0.0, 0.0),
                 p1: Point::new(60.0, 60.0),
                 stops: vec![
@@ -518,6 +521,7 @@ fn exported_svg_renders_like_the_document() {
         Affine::IDENTITY,
         Style {
             fill: Some(Paint::Radial {
+                transform: Affine::IDENTITY,
                 center: Point::new(-5.0, -5.0),
                 radius: 22.0,
                 stops: vec![
@@ -535,4 +539,69 @@ fn exported_svg_renders_like_the_document() {
         },
     );
     compare(&ed, "gradients, transforms, dashes");
+
+    // Gradients carrying their own transform: a skewed, non-uniformly scaled linear gradient
+    // and an elliptical radial one (what bounding-box units and gradientTransform become).
+    let l2 = ed.doc.roots()[0];
+    shape(
+        &mut ed,
+        l2,
+        Kind::Rect {
+            w: 90.0,
+            h: 40.0,
+            radius: 0.0,
+        },
+        Affine::translate((10.0, 200.0)),
+        Style {
+            fill: Some(Paint::Linear {
+                p0: Point::new(0.0, 0.0),
+                p1: Point::new(1.0, 1.0),
+                transform: Affine::new([90.0, 0.0, 30.0, 40.0, 0.0, 0.0]),
+                stops: vec![
+                    GradientStop {
+                        offset: 0.0,
+                        color: [255, 255, 0, 255],
+                    },
+                    GradientStop {
+                        offset: 0.5,
+                        color: [0, 160, 0, 255],
+                    },
+                    GradientStop {
+                        offset: 1.0,
+                        color: [0, 0, 160, 255],
+                    },
+                ],
+            }),
+            stroke: None,
+        },
+    );
+    shape(
+        &mut ed,
+        l2,
+        Kind::Rect {
+            w: 120.0,
+            h: 40.0,
+            radius: 0.0,
+        },
+        Affine::translate((120.0, 200.0)),
+        Style {
+            fill: Some(Paint::Radial {
+                center: Point::new(0.5, 0.5),
+                radius: 0.5,
+                transform: Affine::scale_non_uniform(120.0, 40.0),
+                stops: vec![
+                    GradientStop {
+                        offset: 0.0,
+                        color: [255, 255, 255, 255],
+                    },
+                    GradientStop {
+                        offset: 1.0,
+                        color: [200, 0, 0, 255],
+                    },
+                ],
+            }),
+            stroke: None,
+        },
+    );
+    compare(&ed, "gradients with their own transform");
 }

@@ -335,10 +335,10 @@ fn thousand_undo_steps_round_trip_exactly() {
                 let id = shapes[rng.below(shapes.len())];
                 Some(Command::SetStyle {
                     id,
-                    style: Style {
+                    style: Box::new(Style {
                         fill: Some(Paint::Solid([rng.next() as u8, 1, 2, 255])),
                         stroke: Some(Stroke::solid([0, 0, 0, 255], rng.f() * 8.0)),
-                    },
+                    }),
                 })
             }
             6 if !shapes.is_empty() => {
@@ -444,6 +444,7 @@ fn sample_doc() -> Editor {
     let id = ed.doc.alloc_id();
     let n = Node::new(id, Kind::Ellipse { rx: 20.0, ry: 10.0 }).with_style(Style {
         fill: Some(Paint::Linear {
+            transform: Affine::IDENTITY,
             p0: Point::new(0.0, 0.0),
             p1: Point::new(10.0, 10.0),
             stops: vec![
@@ -555,6 +556,7 @@ fn document_styles_render_to_pixels() {
     .with_transform(Affine::translate((60.0, 60.0)))
     .with_style(Style {
         fill: Some(Paint::Linear {
+            transform: Affine::IDENTITY,
             p0: Point::new(0.0, 0.0),
             p1: Point::new(100.0, 0.0),
             stops: vec![
@@ -668,4 +670,30 @@ fn editor_from_a_loaded_document_starts_with_empty_history() {
     let loaded = Editor::from_document(Document::load(&bytes[..]).unwrap());
     assert!(!loaded.can_undo() && !loaded.can_redo());
     assert_eq!(loaded.doc.snapshot(), ed.doc.snapshot());
+}
+
+#[test]
+fn gradients_saved_before_they_had_a_transform_still_load() {
+    let paint = Paint::Linear {
+        p0: Point::new(1.0, 2.0),
+        p1: Point::new(3.0, 4.0),
+        transform: Affine::scale_non_uniform(2.0, 3.0),
+        stops: vec![GradientStop {
+            offset: 0.0,
+            color: [1, 2, 3, 255],
+        }],
+    };
+    let mut json = serde_json::to_value(&paint).unwrap();
+    assert!(json["Linear"].get("transform").is_some(), "{json}");
+    assert_eq!(
+        serde_json::from_value::<Paint>(json.clone()).unwrap(),
+        paint
+    );
+    json["Linear"].as_object_mut().unwrap().remove("transform");
+    let old: Paint = serde_json::from_value(json).unwrap();
+    let Paint::Linear { transform, p1, .. } = old else {
+        panic!("still a linear gradient")
+    };
+    assert_eq!(transform, Affine::IDENTITY);
+    assert_eq!(p1, Point::new(3.0, 4.0));
 }

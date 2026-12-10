@@ -809,6 +809,7 @@ fn demo_document(n: usize) -> Editor {
         ];
         let fill = if i % 3 == 0 {
             Paint::Linear {
+                transform: Affine::IDENTITY,
                 p0: zara_doc::kurbo::Point::new(-20.0, -20.0),
                 p1: zara_doc::kurbo::Point::new(60.0, 60.0),
                 stops: vec![

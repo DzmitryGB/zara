@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 #[serde(transparent)]
 pub struct ObjId(pub u64);
 
+fn identity() -> Affine {
+    Affine::IDENTITY
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GradientStop {
     pub offset: f32,
@@ -16,14 +20,21 @@ pub struct GradientStop {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Paint {
     Solid([u8; 4]),
+    /// `transform` maps gradient space (where `p0` and `p1` are given) into the object's
+    /// local space. Gradients made in the editor leave it at the identity; imported SVG
+    /// gradients (bounding-box units, `gradientTransform`) use it to stay exact.
     Linear {
         p0: Point,
         p1: Point,
+        #[serde(default = "identity")]
+        transform: Affine,
         stops: Vec<GradientStop>,
     },
     Radial {
         center: Point,
         radius: f64,
+        #[serde(default = "identity")]
+        transform: Affine,
         stops: Vec<GradientStop>,
     },
 }

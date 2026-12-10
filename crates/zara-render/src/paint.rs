@@ -1,7 +1,7 @@
 //! Paints and strokes as the renderer sees them. Gradient coordinates are in
 //! the object's local space and follow its transform.
 
-use crate::kurbo::Point;
+use crate::kurbo::{Affine, Point};
 pub use crate::kurbo::{Cap, Join};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -13,14 +13,17 @@ pub struct Stop {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Paint {
     Solid([u8; 4]),
+    /// `transform` maps gradient space (where `p0`, `p1` are given) to the object's space.
     Linear {
         p0: Point,
         p1: Point,
+        transform: Affine,
         stops: Vec<Stop>,
     },
     Radial {
         center: Point,
         radius: f64,
+        transform: Affine,
         stops: Vec<Stop>,
     },
 }

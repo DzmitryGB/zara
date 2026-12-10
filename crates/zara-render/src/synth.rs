@@ -1,6 +1,6 @@
 //! Synthetic scenes for benchmarks and the demo window.
 
-use crate::kurbo::{Ellipse, Shape};
+use crate::kurbo::{Affine, Ellipse, Shape};
 use std::sync::Arc;
 
 use crate::{PathObj, Rect, Scene};
@@ -88,6 +88,7 @@ pub fn enrich(mut scene: Scene, gradient: bool, outline: bool) -> Scene {
         let dark = [c[0] / 3, c[1] / 3, c[2] / 3, 255];
         if gradient {
             o.fill = Some(Paint::Linear {
+                transform: Affine::IDENTITY,
                 p0: crate::kurbo::Point::new(b.x0 as f64, b.y0 as f64),
                 p1: crate::kurbo::Point::new(b.x1 as f64, b.y1 as f64),
                 stops: vec![

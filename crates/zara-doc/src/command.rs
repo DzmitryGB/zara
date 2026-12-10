@@ -36,7 +36,7 @@ pub enum Command {
     },
     SetStyle {
         id: ObjId,
-        style: Style,
+        style: Box<Style>,
     },
     /// Replace a shape's geometry (path, rect or ellipse).
     SetKind {
@@ -195,7 +195,7 @@ impl Document {
             }
             Command::SetStyle { id, style } => {
                 let n = self.nodes.get_mut(&id).ok_or(DocError::NoSuchNode(id))?;
-                let old = std::mem::replace(&mut n.style, style);
+                let old = Box::new(std::mem::replace(&mut n.style, *style));
                 let dirty = self.refresh_bounds(id);
                 Ok((Command::SetStyle { id, style: old }, dirty))
             }

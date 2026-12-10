@@ -15,18 +15,26 @@ fn paint(p: &Paint) -> RPaint {
     };
     match p {
         Paint::Solid(c) => RPaint::Solid(*c),
-        Paint::Linear { p0, p1, stops: s } => RPaint::Linear {
+        Paint::Linear {
+            p0,
+            p1,
+            transform,
+            stops: s,
+        } => RPaint::Linear {
             p0: *p0,
             p1: *p1,
+            transform: *transform,
             stops: stops(s),
         },
         Paint::Radial {
             center,
             radius,
+            transform,
             stops: s,
         } => RPaint::Radial {
             center: *center,
             radius: *radius,
+            transform: *transform,
             stops: stops(s),
         },
     }

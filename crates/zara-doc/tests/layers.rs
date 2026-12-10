@@ -183,7 +183,7 @@ fn structure_epoch_changes_only_for_edits_that_alter_what_is_drawn_or_its_order(
     ed.exec(cmd).unwrap();
     ed.exec(Command::SetStyle {
         id: s,
-        style: Style::fill([9, 9, 9, 255]),
+        style: Box::new(Style::fill([9, 9, 9, 255])),
     })
     .unwrap();
     ed.exec(Command::SetName {

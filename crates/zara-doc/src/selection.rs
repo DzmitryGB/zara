@@ -217,7 +217,10 @@ impl Document {
                 let mut style = n.style.clone();
                 f(&mut style);
                 if style != n.style {
-                    cmds.push(Command::SetStyle { id: shape, style });
+                    cmds.push(Command::SetStyle {
+                        id: shape,
+                        style: Box::new(style),
+                    });
                 }
             }
         }
