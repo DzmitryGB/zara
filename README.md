@@ -99,7 +99,7 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0â
 
 - [x] Pen tool for BÃ©zier paths
 - [x] Node editing: add, delete, smooth/corner conversion, handle dragging
-- [ ] Boolean ops: union, subtract, intersect, exclude (i\_overlay on flattened paths, then a curve refit)
+- [x] Boolean ops: union, subtract, intersect, exclude (i\_overlay on flattened paths, then a curve refit)
 - [ ] Join and break paths, reverse direction, object-to-path conversion
 
 **Accept when:** a reference logo can be recreated by hand, and booleans give correct results on a 200-shape test corpus.

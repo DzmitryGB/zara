@@ -8,6 +8,9 @@ Rectangle {
     property bool expanded: true
     // Which colour picker is open: "", "fill" or "stroke".
     property string pickerOpen: ""
+    // Path operations are run by the window (they share actions with the menu).
+    signal pathOp(int op)
+    property string pathStatus: ""
 
     width: expanded ? 248 : 26
     color: "#f4f4f4"
@@ -122,6 +125,41 @@ Rectangle {
                         valueFromText: (t) => Math.round(parseFloat(t) * 10)
                         onValueModified: panel.backend.setStrokeWidth(value / 10)
                     }
+                }
+            }
+
+            Section {
+                id: pathOps
+                title: "Path operations"
+                width: column.width
+
+                Grid {
+                    columns: 2
+                    spacing: 6
+                    Repeater {
+                        model: [
+                            { name: "Union", op: 0, tip: "Merge the selected shapes into one" },
+                            { name: "Subtract", op: 1, tip: "Cut the other shapes out of the bottom one" },
+                            { name: "Intersect", op: 2, tip: "Keep only where all the shapes overlap" },
+                            { name: "Exclude", op: 3, tip: "Keep everything except where an even number overlap" }
+                        ]
+                        delegate: Button {
+                            required property var modelData
+                            width: (pathOps.width - 20 - 6) / 2
+                            text: modelData.name
+                            enabled: panel.backend.selectionCount >= 2
+                            onClicked: panel.pathOp(modelData.op)
+                            ToolTip.visible: hovered
+                            ToolTip.text: modelData.tip
+                        }
+                    }
+                }
+                Label {
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    color: panel.pathStatus === "" ? "#808080" : "#b04020"
+                    text: panel.pathStatus !== "" ? panel.pathStatus
+                          : panel.backend.selectionCount < 2 ? "Select two or more shapes." : ""
                 }
             }
 

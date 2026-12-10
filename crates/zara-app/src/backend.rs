@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
+use zara_doc::boolean::BoolOp;
 use zara_doc::handles::{self, DragOpts, Handle};
 use zara_doc::kurbo::{Affine, Point, Rect as KRect};
 use zara_doc::nodes::{NodeHit, NodePath, NodeRef, Side};
@@ -285,6 +286,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "penBackspace"]
         fn pen_backspace(self: Pin<&mut Backend>);
+
+        /// Combine the selected shapes into one: 0 union, 1 subtract (the bottom shape minus
+        /// the others), 2 intersect, 3 exclude. Returns 0 on success, 1 if fewer than two
+        /// shapes are selected, 2 if nothing would be left, 3 for anything else (the
+        /// document is untouched in every failure).
+        #[qinvokable]
+        #[cxx_name = "booleanOp"]
+        fn boolean_op(self: Pin<&mut Backend>, op: i32) -> i32;
 
         /// Node tool. `nodePress` returns what it grabbed: 1 an anchor, 2 a handle, 3 a new
         /// anchor inserted on a segment (Alt held in `flags`), 4 a path selected for
@@ -1560,6 +1569,36 @@ impl qobject::Backend {
     pub fn pen_backspace(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().get_mut().pen.pop();
         self.pen_refresh(None, 0.0);
+    }
+
+    pub fn boolean_op(mut self: Pin<&mut Self>, op: i32) -> i32 {
+        let Some(op) = BoolOp::from_index(op) else {
+            return 3;
+        };
+        let status = {
+            let this = self.as_mut().rust_mut().get_mut();
+            let ids = this.selection.ids().to_vec();
+            let Some(ed) = this.editor.as_mut() else {
+                return 3;
+            };
+            ed.seal();
+            match ed.boolean_op(&ids, op) {
+                Ok((id, dirty)) => {
+                    // The operands are gone: leave node editing and select the result.
+                    this.node_obj = None;
+                    this.node_sel = None;
+                    this.node_grab = None;
+                    this.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+                    this.selection.set(&[id]);
+                    0
+                }
+                Err(zara_doc::DocError::TooFewShapes) => 1,
+                Err(zara_doc::DocError::EmptyResult) => 2,
+                Err(_) => 3,
+            }
+        };
+        self.sync();
+        status
     }
 
     pub fn node_press(mut self: Pin<&mut Self>, x: f64, y: f64, tol: f64, flags: i32) -> i32 {

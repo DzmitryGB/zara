@@ -129,6 +129,17 @@ ApplicationWindow {
     Action { id: actUndo; text: "&Undo"; shortcut: StandardKey.Undo; enabled: backend.canUndo && !tool.dragging; onTriggered: backend.undo() }
     Action { id: actRedo; text: "&Redo"; shortcut: StandardKey.Redo; enabled: backend.canRedo && !tool.dragging; onTriggered: backend.redo() }
     Action { id: actDelete; text: "&Delete"; shortcut: StandardKey.Delete; enabled: root.deleteObjects; onTriggered: backend.deleteSelection() }
+    // Path operations on the selected shapes; the result is reported in the panel.
+    property string pathOpStatus: ""
+    function pathOp(op) {
+        var r = backend.booleanOp(op)
+        pathOpStatus = r === 0 ? "" : r === 1 ? "Select at least two shapes." : r === 2 ? "Nothing would be left, so nothing was changed." : "That could not be done."
+    }
+    Connections { target: backend; function onSelectionCountChanged() { root.pathOpStatus = "" } }
+    Action { id: actUnion; text: "&Union"; enabled: backend.selectionCount >= 2; onTriggered: root.pathOp(0) }
+    Action { id: actSubtract; text: "&Subtract (bottom minus the rest)"; enabled: backend.selectionCount >= 2; onTriggered: root.pathOp(1) }
+    Action { id: actIntersect; text: "&Intersect"; enabled: backend.selectionCount >= 2; onTriggered: root.pathOp(2) }
+    Action { id: actExclude; text: "E&xclude"; enabled: backend.selectionCount >= 2; onTriggered: root.pathOp(3) }
     Action { id: actSelectAll; text: "Select &All"; shortcut: StandardKey.SelectAll; onTriggered: backend.selectAll() }
     Action { id: actSelectNone; text: "Select &None"; onTriggered: backend.clearSelection() }
 
@@ -166,6 +177,13 @@ ApplicationWindow {
             MenuItem { action: actSelectNone }
         }
         Menu {
+            title: "&Object"
+            MenuItem { action: actUnion }
+            MenuItem { action: actSubtract }
+            MenuItem { action: actIntersect }
+            MenuItem { action: actExclude }
+        }
+        Menu {
             title: "&View"
             MenuItem { action: actZoomIn }
             MenuItem { action: actZoomOut }
@@ -181,6 +199,8 @@ ApplicationWindow {
     SidePanel {
         id: panel
         backend: backend
+        pathStatus: root.pathOpStatus
+        onPathOp: (op) => root.pathOp(op)
         anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
     }
 
@@ -823,6 +843,57 @@ ApplicationWindow {
                 save("", null)
             }
         }
+        // Path operations: on a fresh document draw an ellipse and a rectangle that overlap,
+        // select both and run each operation, undoing after each, then check the failure codes.
+        function boolScript() {
+            if (!idle()) return
+            function X(f) { return canvas.worldX(canvas.width * f) }
+            function Y(f) { return canvas.worldY(canvas.height * f) }
+            var ops = ["union", "subtract", "intersect", "exclude"]
+            if (stage === 0) {
+                backend.newDocument()
+                backend.createShape(1, X(0.2), Y(0.25), X(0.6), Y(0.75), 0)     // ellipse (bottom)
+                backend.createShape(0, X(0.4), Y(0.4), X(0.8), Y(0.9), 0)       // rectangle (top)
+                backend.selectAll()
+                console.log("boolcheck start: objects=" + backend.objectCount + " selected=" + backend.selectionCount)
+                stage = 1
+            } else if (stage === 1) {
+                stage = 2
+                save("operands", null, true)
+            } else if (stage >= 2 && stage < 2 + 2 * ops.length) {
+                var k = Math.floor((stage - 2) / 2), phase = (stage - 2) % 2
+                if (phase === 0) {
+                    var r = backend.booleanOp(k)
+                    console.log("boolcheck " + ops[k] + ": status=" + r + " objects=" + backend.objectCount
+                                + " selected=" + backend.selectionCount + " canUndo=" + backend.canUndo)
+                    stage++
+                } else {
+                    stage++
+                    save(ops[k], function() {
+                        backend.undo()
+                        backend.selectAll()
+                        console.log("boolcheck undo " + ops[k] + ": objects=" + backend.objectCount + " selected=" + backend.selectionCount)
+                    }, true)
+                }
+            } else if (stage === 2 + 2 * ops.length) {
+                stage++
+                save("undone", null, true)
+            } else if (stage === 3 + 2 * ops.length) {
+                stage++
+                backend.clearSelection()
+                console.log("boolcheck none selected: status=" + backend.booleanOp(0))
+                // Subtracting a shape that covers the bottom one leaves nothing: refused, nothing changed.
+                backend.createShape(0, X(0.1), Y(0.1), X(0.95), Y(0.95), 0)
+                backend.selectAll()
+                console.log("boolcheck covered: status=" + backend.booleanOp(1) + " objects=" + backend.objectCount)
+                backend.undo(); backend.undo(); backend.undo()   // back to the empty document, so quitting asks nothing
+                console.log("boolcheck cleaned up: objects=" + backend.objectCount + " modified=" + backend.modified)
+            } else if (stage === 4 + 2 * ops.length) {
+                stage++
+                save("end", null)
+            }
+        }
+
         // Node editing: draw a closed four-corner path with the pen, then with the node tool
         // drag a corner, split a segment (Alt), smooth the new anchor, drag one of its handles
         // and delete a corner; finally undo everything and check the frame is as it started.
@@ -1179,6 +1250,7 @@ ApplicationWindow {
             if (kind === "layers") { layersScript(); return }
             if (kind === "pen") { penScript(); return }
             if (kind === "node") { nodeScript(); return }
+            if (kind === "bool") { boolScript(); return }
             var xform = kind === "scale" || kind === "rotate"
             if (stage === 0) {                       // wait for the first full render, then select
                 quiet = idle() ? quiet + 1 : 0
