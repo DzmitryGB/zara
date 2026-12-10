@@ -135,6 +135,24 @@ ApplicationWindow {
         var r = backend.booleanOp(op)
         pathOpStatus = r === 0 ? "" : r === 1 ? "Select at least two shapes." : r === 2 ? "Nothing would be left, so nothing was changed." : "That could not be done."
     }
+    // Other path commands: "reverse", "toPath", "join", "break". The panel shows what went wrong.
+    function pathCmd(name) {
+        var r = name === "reverse" ? backend.reversePaths()
+              : name === "toPath" ? backend.objectsToPaths()
+              : name === "join" ? backend.joinPaths()
+              : backend.breakAtNode()
+        var why = {
+            reverse: "Select a path to reverse.",
+            toPath: "Select a rectangle or ellipse to convert.",
+            join: "Select open paths with at least three points in total (one path closes itself).",
+            "break": "Select an anchor in the middle of an open path, or any anchor of a closed one."
+        }
+        pathOpStatus = r === 0 ? "" : r === 1 ? why[name] : "That could not be done."
+    }
+    Action { id: actReverse; text: "&Reverse Direction"; enabled: backend.selectionCount > 0; onTriggered: root.pathCmd("reverse") }
+    Action { id: actToPath; text: "Convert to &Path"; shortcut: "Ctrl+Shift+C"; enabled: backend.selectionCount > 0; onTriggered: root.pathCmd("toPath") }
+    Action { id: actJoin; text: "&Join Paths"; shortcut: "Ctrl+J"; enabled: backend.selectionCount > 0; onTriggered: root.pathCmd("join") }
+    Action { id: actBreak; text: "&Break at Node"; shortcut: "Ctrl+Shift+K"; enabled: root.activeTool === 6 && backend.nodeSelected; onTriggered: root.pathCmd("break") }
     Connections { target: backend; function onSelectionCountChanged() { root.pathOpStatus = "" } }
     Action { id: actUnion; text: "&Union"; enabled: backend.selectionCount >= 2; onTriggered: root.pathOp(0) }
     Action { id: actSubtract; text: "&Subtract (bottom minus the rest)"; enabled: backend.selectionCount >= 2; onTriggered: root.pathOp(1) }
@@ -182,6 +200,11 @@ ApplicationWindow {
             MenuItem { action: actSubtract }
             MenuItem { action: actIntersect }
             MenuItem { action: actExclude }
+            MenuSeparator {}
+            MenuItem { action: actToPath }
+            MenuItem { action: actReverse }
+            MenuItem { action: actJoin }
+            MenuItem { action: actBreak }
         }
         Menu {
             title: "&View"
@@ -201,6 +224,7 @@ ApplicationWindow {
         backend: backend
         pathStatus: root.pathOpStatus
         onPathOp: (op) => root.pathOp(op)
+        onPathCommand: (name) => root.pathCmd(name)
         anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
     }
 
@@ -894,6 +918,91 @@ ApplicationWindow {
             }
         }
 
+        // Path commands: convert shapes to paths, join, reverse and break, each undone.
+        function pathsScript() {
+            if (!idle()) return
+            function X(f) { return canvas.worldX(canvas.width * f) }
+            function Y(f) { return canvas.worldY(canvas.height * f) }
+            var tol = 7 / canvas.scale
+            function log(what) {
+                console.log("pathscheck " + what + ": objects=" + backend.objectCount + " selected=" + backend.selectionCount)
+            }
+            if (stage === 0) {
+                backend.newDocument()
+                backend.createShape(0, X(0.15), Y(0.2), X(0.45), Y(0.5), 0)     // rectangle
+                backend.createShape(1, X(0.55), Y(0.2), X(0.85), Y(0.5), 0)     // ellipse
+                backend.selectAll()
+                log("start")
+                stage = 1
+            } else if (stage === 1) {
+                stage = 2
+                save("shapes", null, true)
+            } else if (stage === 2) {
+                console.log("pathscheck reverse of shapes: status=" + backend.reversePaths() + " (1 = nothing to reverse)")
+                console.log("pathscheck to-path: status=" + backend.objectsToPaths())
+                stage = 3
+            } else if (stage === 3) {
+                stage = 4
+                save("topath", function() {                       // the same picture as before the conversion
+                    console.log("pathscheck join of closed shapes: status=" + backend.joinPaths() + " (1 = not open paths)")
+                    backend.undo()
+                }, true)
+            } else if (stage === 4) {
+                stage = 5
+                save("undone", function() {
+                    // Open paths: pen two polylines that nearly meet, then join them.
+                    backend.clearSelection()
+                    root.activeTool = 5
+                    backend.penPress(X(0.15), Y(0.8), tol); backend.penRelease()
+                    backend.penPress(X(0.3), Y(0.65), tol); backend.penRelease()
+                    backend.penPress(X(0.45), Y(0.8), tol); backend.penRelease()
+                    backend.penFinish()
+                    backend.penPress(X(0.55), Y(0.8), tol); backend.penRelease()
+                    backend.penPress(X(0.7), Y(0.65), tol); backend.penRelease()
+                    backend.penPress(X(0.85), Y(0.8), tol); backend.penRelease()
+                    backend.penFinish()
+                    root.activeTool = -1
+                    backend.marquee(X(0.1), Y(0.55), X(0.9), Y(0.9), false, false)   // just the two open paths
+                    log("two open paths")
+                }, true)
+            } else if (stage === 5) {
+                stage = 6
+                save("open", function() {
+                    console.log("pathscheck join: status=" + backend.joinPaths())
+                    log("joined")
+                }, true)
+            } else if (stage === 6) {
+                stage = 7
+                save("joined", function() {
+                    console.log("pathscheck reverse: status=" + backend.reversePaths())
+                    backend.undo()                                  // reverse, then undo
+                    // Break the joined path at its middle anchor (index 3 of 6) with the node tool.
+                    root.activeTool = 6
+                    backend.nodePress(X(0.5), Y(0.8), tol, 0)       // pick the path by its closing gap line
+                    backend.nodeRelease()
+                    var d = JSON.parse(backend.nodesJson), a = d.subs[0].a[2]
+                    var r = backend.nodePress(a[0], a[1], tol, 0)  // third anchor (interior)
+                    backend.nodeRelease()
+                    console.log("pathscheck node picked: press=" + r + " anchors=" + d.subs[0].a.length + " selected=" + backend.nodeSelected)
+                    console.log("pathscheck break: status=" + backend.breakAtNode())
+                    log("broken")
+                }, true)
+            } else if (stage === 7) {
+                stage = 8
+                save("broken", function() {
+                    backend.undo()                                  // the break
+                    backend.undo()                                  // the join
+                    backend.undo()                                  // the two paths
+                    backend.undo()                                  // the conversion
+                    backend.undo(); backend.undo()                  // both shapes
+                    log("all undone")
+                }, true)
+            } else if (stage === 8) {
+                stage = 9
+                save("end", null)
+            }
+        }
+
         // Node editing: draw a closed four-corner path with the pen, then with the node tool
         // drag a corner, split a segment (Alt), smooth the new anchor, drag one of its handles
         // and delete a corner; finally undo everything and check the frame is as it started.
@@ -1251,6 +1360,7 @@ ApplicationWindow {
             if (kind === "pen") { penScript(); return }
             if (kind === "node") { nodeScript(); return }
             if (kind === "bool") { boolScript(); return }
+            if (kind === "paths") { pathsScript(); return }
             var xform = kind === "scale" || kind === "rotate"
             if (stage === 0) {                       // wait for the first full render, then select
                 quiet = idle() ? quiet + 1 : 0

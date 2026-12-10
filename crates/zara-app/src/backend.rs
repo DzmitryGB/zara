@@ -16,8 +16,8 @@ use zara_doc::nodes::{NodeHit, NodePath, NodeRef, Side};
 use zara_doc::snap::{self, SnapConfig, Snapped};
 use zara_doc::tools::{self, ShapeOpts, ShapeTool};
 use zara_doc::{
-    build_scene, scene_object, Command, Editor, Kind, Node, Paint, PressAction, RectMode,
-    Selection, Stroke, Style, SubTree,
+    build_scene, scene_object, Command, DocError, Editor, Kind, Node, ObjId, Paint, PressAction,
+    RectMode, Selection, Stroke, Style, SubTree,
 };
 use zara_render::{
     Cancelled, Generation, Renderer, Scene, TileBuf, TileCache, TileKey, TilePool, TileRequest,
@@ -294,6 +294,29 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "booleanOp"]
         fn boolean_op(self: Pin<&mut Backend>, op: i32) -> i32;
+
+        /// Reverse the direction of the selected paths. Returns 0 on success, 1 if no path
+        /// is selected, 3 for anything else.
+        #[qinvokable]
+        #[cxx_name = "reversePaths"]
+        fn reverse_paths(self: Pin<&mut Backend>) -> i32;
+
+        /// Turn the selected rectangles and ellipses into paths. Same return codes.
+        #[qinvokable]
+        #[cxx_name = "objectsToPaths"]
+        fn objects_to_paths(self: Pin<&mut Backend>) -> i32;
+
+        /// Join the selected open paths into one (one path closes itself). Returns 0 on
+        /// success, 1 if the selection is not made of open paths, 3 for anything else.
+        #[qinvokable]
+        #[cxx_name = "joinPaths"]
+        fn join_paths(self: Pin<&mut Backend>) -> i32;
+
+        /// Node tool: cut the path at the selected anchor. Returns 0 on success, 1 if no
+        /// anchor is selected or it is an end of an open path, 3 for anything else.
+        #[qinvokable]
+        #[cxx_name = "breakAtNode"]
+        fn break_at_node(self: Pin<&mut Backend>) -> i32;
 
         /// Node tool. `nodePress` returns what it grabbed: 1 an anchor, 2 a handle, 3 a new
         /// anchor inserted on a segment (Alt held in `flags`), 4 a path selected for
@@ -1332,6 +1355,35 @@ impl BackendRust {
     }
 
     /// After an edit: new scene, re-render what changed, refresh the selection.
+    /// Run a path-rewriting edit on the selection and report the result code shared by the
+    /// path commands: 0 done, 1 not applicable, 3 anything else. An edit may name a new
+    /// object, which then becomes the selection. Node editing is left because the path
+    /// being edited may be gone.
+    fn rewrite_selection_impl(
+        &mut self,
+        edit: impl FnOnce(&mut Editor, &[ObjId]) -> Result<(Option<KRect>, Option<ObjId>), DocError>,
+    ) -> i32 {
+        let ids = self.selection.ids().to_vec();
+        let Some(ed) = self.editor.as_mut() else {
+            return 3;
+        };
+        ed.seal();
+        match edit(ed, &ids) {
+            Ok((dirty, new)) => {
+                self.node_obj = None;
+                self.node_sel = None;
+                self.node_grab = None;
+                self.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+                if let Some(id) = new {
+                    self.selection.set(&[id]);
+                }
+                0
+            }
+            Err(DocError::NothingToDo | DocError::WrongKind(_)) => 1,
+            Err(_) => 3,
+        }
+    }
+
     fn after_edit(&mut self, dirty: Option<KRect>) {
         self.update_scene(dirty);
         if let Some(d) = dirty {
@@ -1345,6 +1397,19 @@ impl BackendRust {
 }
 
 impl qobject::Backend {
+    fn rewrite_selection(
+        mut self: Pin<&mut Self>,
+        edit: impl FnOnce(&mut Editor, &[ObjId]) -> Result<(Option<KRect>, Option<ObjId>), DocError>,
+    ) -> i32 {
+        let status = self
+            .as_mut()
+            .rust_mut()
+            .get_mut()
+            .rewrite_selection_impl(edit);
+        self.sync();
+        status
+    }
+
     /// # Safety
     /// `canvas` must be a live `TileCanvas` (or null) that outlives this backend's use of it.
     pub unsafe fn attach_canvas(mut self: Pin<&mut Self>, canvas: *mut QObject) {
@@ -1594,6 +1659,44 @@ impl qobject::Backend {
                 }
                 Err(zara_doc::DocError::TooFewShapes) => 1,
                 Err(zara_doc::DocError::EmptyResult) => 2,
+                Err(_) => 3,
+            }
+        };
+        self.sync();
+        status
+    }
+
+    pub fn reverse_paths(self: Pin<&mut Self>) -> i32 {
+        self.rewrite_selection(|ed, ids| ed.reverse_paths(ids).map(|d| (d, None)))
+    }
+
+    pub fn objects_to_paths(self: Pin<&mut Self>) -> i32 {
+        self.rewrite_selection(|ed, ids| ed.objects_to_paths(ids).map(|d| (d, None)))
+    }
+
+    pub fn join_paths(self: Pin<&mut Self>) -> i32 {
+        self.rewrite_selection(|ed, ids| ed.join_paths(ids).map(|(id, d)| (d, Some(id))))
+    }
+
+    pub fn break_at_node(mut self: Pin<&mut Self>) -> i32 {
+        let status = {
+            let this = self.as_mut().rust_mut().get_mut();
+            let (Some(id), Some(n)) = (this.node_obj, this.node_sel) else {
+                return 1;
+            };
+            let Some(ed) = this.editor.as_mut() else {
+                return 3;
+            };
+            ed.seal();
+            match ed.break_path(id, n) {
+                Ok((_, dirty)) => {
+                    // Anchor numbering changed (a closed path is rotated), so drop the anchor.
+                    this.node_sel = None;
+                    this.node_grab = None;
+                    this.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+                    0
+                }
+                Err(zara_doc::DocError::NothingToDo) => 1,
                 Err(_) => 3,
             }
         };

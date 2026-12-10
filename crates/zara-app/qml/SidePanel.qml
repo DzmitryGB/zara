@@ -10,6 +10,7 @@ Rectangle {
     property string pickerOpen: ""
     // Path operations are run by the window (they share actions with the menu).
     signal pathOp(int op)
+    signal pathCommand(string name)
     property string pathStatus: ""
 
     width: expanded ? 248 : 26
@@ -149,6 +150,27 @@ Rectangle {
                             text: modelData.name
                             enabled: panel.backend.selectionCount >= 2
                             onClicked: panel.pathOp(modelData.op)
+                            ToolTip.visible: hovered
+                            ToolTip.text: modelData.tip
+                        }
+                    }
+                }
+                Grid {
+                    columns: 2
+                    spacing: 6
+                    Repeater {
+                        model: [
+                            { name: "To path", cmd: "toPath", tip: "Turn rectangles and ellipses into editable paths" },
+                            { name: "Reverse", cmd: "reverse", tip: "Reverse the direction of the selected paths" },
+                            { name: "Join", cmd: "join", tip: "Join open paths end to end (one path closes itself)" },
+                            { name: "Break", cmd: "break", tip: "Break the path at the selected anchor (node tool)" }
+                        ]
+                        delegate: Button {
+                            required property var modelData
+                            width: (pathOps.width - 20 - 6) / 2
+                            text: modelData.name
+                            enabled: modelData.cmd === "break" ? panel.backend.nodeSelected : panel.backend.selectionCount > 0
+                            onClicked: panel.pathCommand(modelData.cmd)
                             ToolTip.visible: hovered
                             ToolTip.text: modelData.tip
                         }
