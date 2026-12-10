@@ -116,6 +116,17 @@ pub fn combine_polygons(operands: &[BezPath], op: BoolOp, tol: f64) -> Vec<Vec<[
     acc
 }
 
+/// The region `path` fills under the even-odd rule, as outlines and holes wound so that the
+/// non-zero rule fills the same region. The result is refitted to curves like a boolean
+/// result, so it is only used when contours cross; see [`crate::fillrule`].
+pub fn resolve_even_odd(path: &BezPath, tol: f64) -> BezPath {
+    let subject = flatten_contours(path, tol);
+    let clip: Vec<Contour> = Vec::new();
+    let shapes = subject.overlay(&clip, OverlayRule::Subject, FillRule::EvenOdd);
+    let polygons: Vec<Contour> = shapes.into_iter().flatten().collect();
+    refit(&polygons, tol * REFIT_FACTOR)
+}
+
 /// One edge of a polygon, for nearest-edge queries.
 struct Edge {
     a: [f64; 2],

@@ -5,6 +5,7 @@ pub mod boolean;
 mod command;
 mod doc;
 mod file;
+pub mod fillrule;
 pub mod geom;
 pub mod handles;
 mod layers;
