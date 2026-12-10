@@ -11,8 +11,8 @@ use std::time::Instant;
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use zara_doc::kurbo::{Affine, Point, Rect as KRect};
 use zara_doc::{
-    build_scene, scene_object, Command, Editor, Kind, Node, Paint, PressAction, Selection, Stroke,
-    Style, SubTree,
+    build_scene, scene_object, Command, Editor, Kind, Node, Paint, PressAction, RectMode,
+    Selection, Stroke, Style, SubTree,
 };
 use zara_render::{
     Cancelled, Generation, Renderer, Scene, TileBuf, TileCache, TileKey, TilePool, TileRequest,
@@ -91,7 +91,15 @@ pub mod qobject {
         fn press(self: Pin<&mut Backend>, x: f64, y: f64, tol: f64, shift: bool) -> i32;
 
         #[qinvokable]
-        fn marquee(self: Pin<&mut Backend>, x0: f64, y0: f64, x1: f64, y1: f64, shift: bool);
+        fn marquee(
+            self: Pin<&mut Backend>,
+            x0: f64,
+            y0: f64,
+            x1: f64,
+            y1: f64,
+            touch: bool,
+            additive: bool,
+        );
 
         #[qinvokable]
         #[cxx_name = "selectAll"]
@@ -720,13 +728,26 @@ impl qobject::Backend {
         }
     }
 
-    pub fn marquee(mut self: Pin<&mut Self>, x0: f64, y0: f64, x1: f64, y1: f64, shift: bool) {
+    pub fn marquee(
+        mut self: Pin<&mut Self>,
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+        touch: bool,
+        additive: bool,
+    ) {
         let this = self.as_mut().rust_mut().get_mut();
         let Some(ed) = this.editor.as_ref() else {
             return;
         };
         let r = KRect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
-        this.selection.select_rect(&ed.doc, r, shift);
+        let mode = if touch {
+            RectMode::Touch
+        } else {
+            RectMode::Contain
+        };
+        this.selection.select_rect(&ed.doc, r, mode, additive);
         self.sync();
     }
 

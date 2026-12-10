@@ -236,6 +236,46 @@ impl Document {
         false
     }
 
+    /// Does the painted shape `id` overlap the world-space rectangle `r`? Uses the real
+    /// outline (flattened curves, stroke width included), not the bounding box, so a
+    /// rotated ellipse whose box merely covers `r` does not count.
+    pub fn touches_rect(&self, id: ObjId, r: Rect) -> bool {
+        let Some(n) = self.nodes.get(&id) else {
+            return false;
+        };
+        let (Some(world), Some(local)) = (self.world_transform(id), n.kind.local_path()) else {
+            return false;
+        };
+        let path = world * local;
+        // Outline (and stroke) within reach of the rectangle?
+        let reach = n
+            .style
+            .stroke
+            .as_ref()
+            .map_or(0.0, |s| s.width * 0.5 * mean_scale(world));
+        let grown = r.inflate(reach, reach);
+        let mut hit = false;
+        let (mut start, mut last) = (Point::ZERO, Point::ZERO);
+        kurbo::flatten(path.elements().iter().copied(), 0.05, |el| match el {
+            kurbo::PathEl::MoveTo(p) => (start, last) = (p, p),
+            kurbo::PathEl::LineTo(p) => {
+                hit |= segment_hits_rect(last, p, grown);
+                last = p;
+            }
+            kurbo::PathEl::ClosePath => {
+                hit |= segment_hits_rect(last, start, grown);
+                last = start;
+            }
+            _ => {}
+        });
+        if hit {
+            return true;
+        }
+        // Otherwise the rectangle can only touch by lying inside the filled area.
+        n.style.fill.is_some()
+            && path.winding(Point::new((r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5)) != 0
+    }
+
     /// Topmost visible shape under `p` (world space). `tol` is a stroke
     /// pick tolerance in world units.
     pub fn hit_test(&self, p: Point, tol: f64) -> Option<ObjId> {
@@ -301,4 +341,33 @@ impl Document {
         }
         Ok(())
     }
+}
+
+/// Does the segment `a`-`b` touch `r` (Liang-Barsky clipping)?
+fn segment_hits_rect(a: Point, b: Point, r: Rect) -> bool {
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    for (p, q) in [
+        (-dx, a.x - r.x0),
+        (dx, r.x1 - a.x),
+        (-dy, a.y - r.y0),
+        (dy, r.y1 - a.y),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+            if t0 > t1 {
+                return false;
+            }
+        }
+    }
+    true
 }

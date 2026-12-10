@@ -10,6 +10,15 @@ use kurbo::{Affine, Point, Rect};
 
 use crate::{Command, Document, ObjId};
 
+/// How a rubber band decides what it selects.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RectMode {
+    /// Only objects fully inside the rectangle.
+    Contain,
+    /// Anything the rectangle touches.
+    Touch,
+}
+
 /// What a mouse press means for the tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PressAction {
@@ -106,26 +115,36 @@ impl Selection {
         }
     }
 
-    /// Rubber band: select every visible object that lies entirely inside `r`.
-    pub fn select_rect(&mut self, doc: &Document, r: Rect, additive: bool) {
+    /// Rubber band. `RectMode::Contain` selects objects lying entirely inside `r`;
+    /// `RectMode::Touch` selects anything whose outline or fill overlaps it.
+    pub fn select_rect(&mut self, doc: &Document, r: Rect, mode: RectMode, additive: bool) {
         if !additive {
             self.ids.clear();
         }
-        let mut seen = HashSet::new();
-        // Walk candidates in document order so the selection order is stable.
+        let mut done = HashSet::new();
         let mut found: Vec<ObjId> = Vec::new();
         for shape in doc.query_rect(r) {
             if !doc.is_visible(shape) {
                 continue;
             }
             let anc = doc.selectable_ancestor(shape);
-            if !seen.insert(anc) {
+            if done.contains(&anc) {
                 continue;
             }
-            let inside = doc
-                .subtree_bounds(anc)
-                .is_some_and(|b| b.x0 >= r.x0 && b.y0 >= r.y0 && b.x1 <= r.x1 && b.y1 <= r.y1);
-            if inside {
+            let hit = match mode {
+                RectMode::Contain => doc
+                    .subtree_bounds(anc)
+                    .is_some_and(|b| b.x0 >= r.x0 && b.y0 >= r.y0 && b.x1 <= r.x1 && b.y1 <= r.y1),
+                // Any visible part of the group touching is enough.
+                RectMode::Touch => doc
+                    .subtree_ids(anc)
+                    .into_iter()
+                    .any(|i| doc.is_visible(i) && doc.touches_rect(i, r)),
+            };
+            if mode == RectMode::Contain || hit {
+                done.insert(anc);
+            }
+            if hit {
                 found.push(anc);
             }
         }

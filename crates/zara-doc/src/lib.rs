@@ -13,6 +13,6 @@ pub use doc::{DocError, Document};
 pub use file::{FileError, FORMAT_VERSION};
 pub use model::{Cap, Dash, GradientStop, Join, Kind, Node, ObjId, Paint, Stroke, Style};
 pub use scene::{build_scene, scene_object};
-pub use selection::{PressAction, Selection};
+pub use selection::{PressAction, RectMode, Selection};
 
 pub use kurbo;

@@ -15,7 +15,26 @@ compiler. On Debian: `qt6-base-dev qt6-declarative-dev cmake` and the
 cargo run --release -p zara-app
 ```
 
-Drag to pan, scroll to zoom (4 steps per octave, about the cursor). While tiles for a
+## Controls
+
+| Input | Action |
+|---|---|
+| Left click | Select the object under the cursor (empty space clears) |
+| Shift + click | Add or remove the object from the selection |
+| Left drag on empty space | Rubber band: select objects fully inside |
+| Alt + rubber band | Select anything the band touches (the band turns green) |
+| Shift + rubber band | Add to the current selection instead of replacing it |
+| Left drag on a selected object | Move the selection (one undo step) |
+| Delete / Backspace | Delete the selection |
+| Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo, redo |
+| Ctrl+A, Escape | Select all, clear selection |
+| Middle drag | Pan |
+| Scroll | Zoom (4 steps per octave, about the cursor) |
+
+Alt+drag is claimed by some window managers for moving windows; if yours does, change
+the binding in `qml/main.qml`.
+
+ While tiles for a
 new zoom level render, tiles from the two most recent levels are drawn scaled underneath,
 so zooming shows a soft image straight away rather than blank space.
 

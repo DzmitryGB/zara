@@ -62,6 +62,7 @@ ApplicationWindow {
             property real startY: 0
             property real curX: 0
             property real curY: 0
+            property bool touchBand: false      // Alt held: the rubber band selects anything it touches
             property real shownDx: 0            // overlay offset actually applied (logical px)
             property real shownDy: 0
 
@@ -80,6 +81,7 @@ ApplicationWindow {
                 startX = curX = m.x
                 startY = curY = m.y
                 dragging = false
+                touchBand = (m.modifiers & Qt.AltModifier) !== 0
                 shownDx = shownDy = 0
                 forceActiveFocus()
             }
@@ -87,6 +89,7 @@ ApplicationWindow {
                 if (!pressed || mode < 0) return
                 curX = m.x
                 curY = m.y
+                touchBand = (m.modifiers & Qt.AltModifier) !== 0
                 if (!dragging) {
                     if (Math.hypot(curX - startX, curY - startY) < 3) return   // still a click
                     dragging = true
@@ -104,6 +107,7 @@ ApplicationWindow {
                 } else if (mode === 0 && dragging) {
                     backend.marquee(canvas.worldX(startX), canvas.worldY(startY),
                                     canvas.worldX(curX), canvas.worldY(curY),
+                                    (m.modifiers & Qt.AltModifier) !== 0,
                                     (m.modifiers & Qt.ShiftModifier) !== 0)
                 }
                 mode = -1
@@ -147,9 +151,10 @@ ApplicationWindow {
             y: Math.min(tool.startY, tool.curY)
             width: Math.abs(tool.curX - tool.startX)
             height: Math.abs(tool.curY - tool.startY)
-            color: "#202979ff"
-            border.color: "#2979ff"
-            border.width: 1
+            // Blue: select what is fully inside. Green: Alt held, select what it touches.
+            color: tool.touchBand ? "#2000a050" : "#202979ff"
+            border.color: tool.touchBand ? "#00a050" : "#2979ff"
+            border.width: tool.touchBand ? 2 : 1
         }
     }
 
@@ -212,7 +217,7 @@ ApplicationWindow {
                 quiet = idle() ? quiet + 1 : 0
                 if (quiet < 3) return
                 backend.marquee(canvas.worldX(canvas.width * 0.25), canvas.worldY(canvas.height * 0.25),
-                                canvas.worldX(canvas.width * 0.55), canvas.worldY(canvas.height * 0.6), false)
+                                canvas.worldX(canvas.width * 0.55), canvas.worldY(canvas.height * 0.6), false, false)
                 stage = 1
             } else if (stage === 1) {
                 stage = 2
