@@ -144,6 +144,9 @@ impl Editor {
                     Kind::Ellipse { rx, ry } => {
                         Ellipse::new((0.0, 0.0), (*rx, *ry), 0.0).to_path(CONVERT_TOLERANCE)
                     }
+                    // Text becomes the outlines of its letters (the layout is final here, so
+                    // what you see is what you get; the text itself is no longer editable).
+                    k @ Kind::Text { .. } => k.local_path()?,
                     _ => return None,
                 };
                 Some(Command::SetKind {

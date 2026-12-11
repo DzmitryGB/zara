@@ -130,6 +130,14 @@ pub enum Kind {
         rx: f64,
         ry: f64,
     },
+    /// Text, laid out with zara-text and drawn as glyph outlines filled with the node's fill.
+    /// With `width` it wraps at that width (area text); without, it breaks only at newlines
+    /// (point text). The local origin is the top-left of the first line's box.
+    Text {
+        text: String,
+        style: zara_text::TextStyle,
+        width: Option<f64>,
+    },
     /// A raster picture stretched over the rectangle from the local origin to `(w, h)`.
     Image {
         w: f64,
@@ -170,6 +178,9 @@ impl Kind {
                 Some(Ellipse::new((0.0, 0.0), (*rx, *ry), 0.0).to_path(0.1))
             }
             Kind::Image { w, h, .. } => Some(Rect::new(0.0, 0.0, *w, *h).to_path(0.1)),
+            Kind::Text { text, style, width } => {
+                Some(zara_text::layout(text, style, *width).outline.clone())
+            }
             _ => None,
         }
     }
@@ -180,6 +191,10 @@ impl Kind {
             Kind::Path(p) => Some(p.control_box()),
             Kind::Rect { w, h, .. } | Kind::Image { w, h, .. } => Some(Rect::new(0.0, 0.0, *w, *h)),
             Kind::Ellipse { rx, ry } => Some(Rect::new(-rx, -ry, *rx, *ry)),
+            Kind::Text { text, style, width } => {
+                let l = zara_text::layout(text, style, *width);
+                Some(Rect::new(0.0, 0.0, width.unwrap_or(l.width), l.height))
+            }
             _ => None,
         }
     }

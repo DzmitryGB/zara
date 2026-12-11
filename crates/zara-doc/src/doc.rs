@@ -273,6 +273,10 @@ impl Document {
             return false;
         };
         let local = world.inverse() * p;
+        if matches!(n.kind, Kind::Text { .. }) {
+            // Text is picked anywhere in its box, not only on the strokes of the letters.
+            return n.kind.local_bounds().is_some_and(|b| b.contains(local));
+        }
         let Some(path) = n.kind.local_path() else {
             return false;
         };

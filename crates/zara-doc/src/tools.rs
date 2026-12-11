@@ -161,6 +161,31 @@ pub fn drag_line(a: Point, b: Point, o: ShapeOpts) -> (Point, Point) {
     }
 }
 
+/// New text with its top-left corner at `at`, filled with the default text colour. `width`
+/// makes it area text that wraps there; `None` makes point text.
+pub fn text_shape(
+    at: Point,
+    text: &str,
+    style: zara_text::TextStyle,
+    width: Option<f64>,
+) -> NewShape {
+    NewShape {
+        kind: Kind::Text {
+            text: text.to_string(),
+            style,
+            width,
+        },
+        transform: Affine::translate(at.to_vec2()),
+        style: Style {
+            fill: Some(Paint::Solid(DEFAULT_TEXT)),
+            stroke: None,
+        },
+    }
+}
+
+/// The colour new text is filled with.
+pub const DEFAULT_TEXT: [u8; 4] = [34, 34, 34, 255];
+
 impl Editor {
     /// Add `shape` on top of `parent` as one undo step. Returns the new object's id and
     /// the area to repaint.

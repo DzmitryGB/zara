@@ -119,6 +119,10 @@ impl Writer {
                 if let Some(name) = &n.name {
                     let _ = write!(attrs, " id=\"{}\"", self.unique_id(name, "shape"));
                 }
+                if let Kind::Text { text, style, width } = leaf {
+                    self.text(out, &pad, &attrs, &transform, n, text, style, *width);
+                    return;
+                }
                 if let Kind::Image { w, h, image } = leaf {
                     // `preserveAspectRatio="none"`: the picture fills its rectangle exactly,
                     // as it does on the canvas.
@@ -154,6 +158,60 @@ impl Writer {
                 let _ = writeln!(out, "{pad}<{tag}{attrs}{geometry}{transform}{style}/>");
             }
         }
+    }
+
+    /// Live text: one `<text>` per laid-out line, each at the position the layout gave it, so
+    /// line breaks, alignment and wrapping come out the same in any viewer that has the font.
+    #[allow(clippy::too_many_arguments)]
+    fn text(
+        &mut self,
+        out: &mut String,
+        pad: &str,
+        attrs: &str,
+        transform: &str,
+        n: &crate::Node,
+        text: &str,
+        style: &zara_text::TextStyle,
+        width: Option<f64>,
+    ) {
+        let laid = zara_text::layout(text, style, width);
+        let family = if style.family.is_empty() {
+            "sans-serif".to_string()
+        } else {
+            format!("{}, sans-serif", style.family.replace('"', ""))
+        };
+        let mut font = format!(
+            " font-family=\"{}\" font-size=\"{}\"",
+            escape(&family),
+            num(style.size)
+        );
+        if (style.weight - 400.0).abs() > 0.5 {
+            let _ = write!(font, " font-weight=\"{}\"", style.weight.round() as i32);
+        }
+        if style.italic {
+            font.push_str(" font-style=\"italic\"");
+        }
+        if style.letter_spacing != 0.0 {
+            let _ = write!(font, " letter-spacing=\"{}\"", num(style.letter_spacing));
+        }
+        let paint = self.style_attrs(&n.style);
+        let _ = writeln!(
+            out,
+            "{pad}<g{attrs}{transform}{paint}{font} xml:space=\"preserve\">"
+        );
+        for line in laid.line_infos() {
+            if line.text.trim().is_empty() {
+                continue;
+            }
+            let _ = writeln!(
+                out,
+                "{pad}  <text x=\"{}\" y=\"{}\">{}</text>",
+                num(line.x),
+                num(line.baseline),
+                escape(&line.text)
+            );
+        }
+        let _ = writeln!(out, "{pad}</g>");
     }
 
     fn style_attrs(&mut self, style: &Style) -> String {
