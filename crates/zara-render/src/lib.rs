@@ -106,6 +106,55 @@ pub enum Alpha {
 }
 
 impl Alpha {
+    /// The gradient that stands for this fade: `None` for a flat value (which is just a number)
+    /// and for a shape with no extent to spread one over. With `luminance` false the stops are
+    /// white with the opacity as their alpha (what gets multiplied into an object's alpha);
+    /// with it true they are opaque greys, brighter the more opaque (what a PDF luminosity
+    /// mask reads).
+    pub fn paint(&self, luminance: bool) -> Option<Paint> {
+        let stop = |offset: f32, a: f32| {
+            let a = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+            Stop {
+                offset,
+                color: if luminance {
+                    [a, a, a, 255]
+                } else {
+                    [255, 255, 255, a]
+                },
+            }
+        };
+        match *self {
+            Alpha::Flat(_) => None,
+            Alpha::Linear { p0, p1, a0, a1 } => Some(Paint::Linear {
+                p0,
+                p1,
+                transform: Affine::IDENTITY,
+                stops: vec![stop(0.0, a0), stop(1.0, a1)],
+            }),
+            Alpha::Radial {
+                center,
+                rx,
+                ry,
+                a0,
+                a1,
+            } => {
+                if !(rx > 0.0 && ry > 0.0) {
+                    return None;
+                }
+                // A circle of radius rx, squashed to the ellipse about its centre.
+                let c = center.to_vec2();
+                Some(Paint::Radial {
+                    center,
+                    radius: rx,
+                    transform: Affine::translate(c)
+                        * Affine::scale_non_uniform(1.0, ry / rx)
+                        * Affine::translate(-c),
+                    stops: vec![stop(0.0, a0), stop(1.0, a1)],
+                })
+            }
+        }
+    }
+
     /// True if drawing with it looks the same as without.
     pub fn is_solid(&self) -> bool {
         match *self {

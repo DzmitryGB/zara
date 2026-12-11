@@ -4,12 +4,16 @@
 //! order, transforms, gradients, strokes with joins, caps and dashes), so the PDF matches what
 //! is on screen. Document units are CSS pixels; the page is in points (1 px = 0.75 pt), so a
 //! 96-px square is exactly 1 inch. Text is already outlines, so no fonts are embedded.
+//!
+//! A see-through shape is drawn as one thing: a flat value is a transparency group with that
+//! opacity, a gradient is a luminosity soft mask (grey level = opacity) in the shape's own space.
 
 use std::fmt;
 use std::sync::Arc;
 
 use krilla::color::rgb;
 use krilla::geom::{PathBuilder, Transform};
+use krilla::mask::{Mask, MaskType};
 use krilla::metadata::Metadata;
 use krilla::num::NormalizedF32;
 use krilla::page::PageSettings;
@@ -18,9 +22,10 @@ use krilla::paint::{
     SpreadMethod, Stop, Stroke, StrokeDash,
 };
 use krilla::Document;
+use zara_doc::kurbo::Shape;
 use zara_doc::kurbo::{Affine, BezPath, PathEl, Rect};
 use zara_doc::{build_scene, Document as Doc};
-use zara_render::{Cap, Join};
+use zara_render::{Alpha, Cap, Join};
 use zara_render::{Paint, PathObj};
 
 use crate::png_export::content_area;
@@ -274,6 +279,30 @@ fn paint(p: &Paint) -> Option<(PdfPaint, NormalizedF32)> {
     }
 }
 
+/// A luminosity mask for `alpha` over `area` (the object's own space): a grey gradient, brighter
+/// the more opaque. `None` if there is nothing to spread a gradient over.
+fn fade_mask(
+    surface: &mut krilla::surface::Surface<'_>,
+    alpha: &Alpha,
+    area: Rect,
+) -> Option<Mask> {
+    let (grey, _) = paint(&alpha.paint(true)?)?;
+    let rect = path(&area.to_path(0.1))?;
+    let mut builder = surface.stream_builder();
+    {
+        let mut s = builder.surface();
+        s.set_fill(Some(Fill {
+            paint: grey,
+            opacity: NormalizedF32::ONE,
+            rule: FillRule::NonZero,
+        }));
+        s.set_stroke(None);
+        s.draw_path(&rect);
+        s.finish();
+    }
+    Some(Mask::new(builder.finish(), MaskType::Luminosity))
+}
+
 fn draw_object(surface: &mut krilla::surface::Surface<'_>, obj: &PathObj, base: Affine) {
     let local;
     let geometry = match &obj.path {
@@ -298,6 +327,49 @@ fn draw_object(surface: &mut krilla::surface::Surface<'_>, obj: &PathObj, base: 
         base
     };
     surface.push_transform(&transform(t));
+    // See-through: the whole object (picture, fill and stroke) goes through one layer.
+    let mut layers = 0;
+    match obj.alpha {
+        None => {}
+        Some(Alpha::Flat(a)) => {
+            if a <= 0.0 {
+                surface.pop();
+                return;
+            }
+            surface.push_opacity(norm(a));
+            layers += 1;
+        }
+        Some(gradient) => {
+            // The object's box in its own space, strokes included, and a little more.
+            let world = Rect::new(
+                f64::from(obj.bounds.x0),
+                f64::from(obj.bounds.y0),
+                f64::from(obj.bounds.x1),
+                f64::from(obj.bounds.y1),
+            );
+            let area = if obj.path.is_some() {
+                if obj.transform.determinant().abs() < 1e-12 || !obj.transform.is_finite() {
+                    surface.pop();
+                    return;
+                }
+                obj.transform.inverse().transform_rect_bbox(world)
+            } else {
+                world
+            }
+            .inflate(2.0, 2.0);
+            match fade_mask(surface, &gradient, area) {
+                Some(mask) => {
+                    surface.push_mask(mask);
+                    layers += 1;
+                }
+                // Nothing to spread the gradient over: the object is not visible.
+                None => {
+                    surface.pop();
+                    return;
+                }
+            }
+        }
+    }
     if let Some(img) = &obj.image {
         // The picture fills the geometry's box; PDF images are drawn into a w x h box at the
         // origin, so move to the box's corner first.
@@ -350,6 +422,9 @@ fn draw_object(surface: &mut krilla::surface::Surface<'_>, obj: &PathObj, base: 
                 surface.draw_path(&p);
             }
         }
+    }
+    for _ in 0..layers {
+        surface.pop();
     }
     surface.pop();
 }

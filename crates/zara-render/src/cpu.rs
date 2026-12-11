@@ -82,46 +82,6 @@ fn scale_alpha(paint: &Paint, a: f32) -> Paint {
     }
 }
 
-/// The gradient that is multiplied into an object's alpha: white, with the object's opacity as
-/// its alpha. `None` for flat opacity (a layer opacity does that) and for shapes with no extent
-/// to spread a gradient over.
-fn alpha_paint(alpha: &Alpha) -> Option<Paint> {
-    let stop = |offset: f32, a: f32| Stop {
-        offset,
-        color: [255, 255, 255, (a.clamp(0.0, 1.0) * 255.0).round() as u8],
-    };
-    match *alpha {
-        Alpha::Flat(_) => None,
-        Alpha::Linear { p0, p1, a0, a1 } => Some(Paint::Linear {
-            p0,
-            p1,
-            transform: Affine::IDENTITY,
-            stops: vec![stop(0.0, a0), stop(1.0, a1)],
-        }),
-        Alpha::Radial {
-            center,
-            rx,
-            ry,
-            a0,
-            a1,
-        } => {
-            if !(rx > 0.0 && ry > 0.0) {
-                return None;
-            }
-            // A circle of radius rx, squashed to the ellipse about its centre.
-            let c = center.to_vec2();
-            Some(Paint::Radial {
-                center,
-                radius: rx,
-                transform: Affine::translate(c)
-                    * Affine::scale_non_uniform(1.0, ry / rx)
-                    * Affine::translate(-c),
-                stops: vec![stop(0.0, a0), stop(1.0, a1)],
-            })
-        }
-    }
-}
-
 /// Set `ctx`'s paint; false if the paint draws nothing (e.g. no stops).
 fn apply_paint(ctx: &mut RenderContext, paint: &Paint) -> bool {
     {
@@ -247,7 +207,7 @@ impl VelloCpuRenderer {
                 } else {
                     rect
                 };
-                match alpha_paint(&gradient) {
+                match gradient.paint(false) {
                     Some(paint) => {
                         self.ctx.push_layer(None, None, None, None, None);
                         layer = true;
