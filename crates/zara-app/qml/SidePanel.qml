@@ -1,13 +1,12 @@
 import QtQuick
 import QtQuick.Controls
 
-// The right-hand panel: collapsible sections, and the whole panel folds to a thin strip.
+// The right-hand panel: collapsible sections, and the whole panel folds to a thin strip. Fill, stroke,
+// size and transparency live in the options bar; this holds the tool options and path operations.
 Rectangle {
     id: panel
     required property var backend
     property bool expanded: true
-    // Which colour picker is open: "", "fill" or "stroke".
-    property string pickerOpen: ""
     // Path operations are run by the window (they share actions with the menu).
     signal pathOp(int op)
     signal pathCommand(string name)
@@ -25,39 +24,6 @@ Rectangle {
 
     width: expanded ? 248 : 26
     color: "#f4f4f4"
-
-    // A labelled slider for one transparency setting: a percentage (0 is solid, 100 invisible) or,
-    // with another unit and range, an angle. A slider rather than a number box on purpose: an
-    // editable box keeps the keyboard focus after a click and swallows Ctrl+Z.
-    component FadeRow: Row {
-        id: fr
-        property string label: ""
-        property string unit: "%"
-        property real to: 100
-        property real step: 1
-        property real percent: 0
-        property alias slider: sld
-        signal edited(real percent)
-        spacing: 6
-        width: parent ? parent.width : 200
-        Label { text: fr.label; width: 50; anchors.verticalCenter: parent.verticalCenter }
-        Slider {
-            id: sld
-            width: fr.width - 50 - 42 - 12
-            anchors.verticalCenter: parent.verticalCenter
-            from: 0; to: fr.to; stepSize: fr.step
-            snapMode: Slider.SnapAlways
-            focusPolicy: Qt.ClickFocus
-            value: fr.percent
-            onMoved: fr.edited(value)
-        }
-        Label {
-            width: 42
-            anchors.verticalCenter: parent.verticalCenter
-            horizontalAlignment: Text.AlignRight
-            text: Math.round(fr.percent) + fr.unit
-        }
-    }
 
     Rectangle { width: 1; height: parent.height; color: "#c8c8c8" }   // left edge
 
@@ -83,199 +49,6 @@ Rectangle {
             id: column
             width: parent.width
             spacing: 6
-
-            Section {
-                id: props
-                title: "Properties"
-                width: column.width
-
-                Label {
-                    visible: panel.backend.selectionCount === 0
-                    text: "Nothing selected"
-                    color: "#808080"
-                }
-
-                // Fill.
-                Row {
-                    visible: panel.backend.selectionCount > 0
-                    spacing: 8
-                    CheckBox {
-                        id: fillOn
-                        text: "Fill"
-                        checked: panel.backend.styleFillOn
-                        onToggled: panel.backend.setFill(panel.backend.styleFill, checked)
-                    }
-                    Rectangle {
-                        width: 56; height: 24; radius: 3
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: panel.backend.styleFill
-                        opacity: panel.backend.styleFillOn ? 1 : 0.35
-                        border.color: panel.pickerOpen === "fill" ? "#2979ff" : "#808080"
-                        border.width: panel.pickerOpen === "fill" ? 2 : 1
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: panel.pickerOpen = panel.pickerOpen === "fill" ? "" : "fill"
-                        }
-                    }
-                }
-                ColorPicker {
-                    visible: panel.backend.selectionCount > 0 && panel.pickerOpen === "fill"
-                    width: parent.width
-                    value: Qt.color(panel.backend.styleFill === "" ? "#000000" : panel.backend.styleFill)
-                    onPicked: (c) => panel.backend.setFill(String(c), true)
-                }
-
-                // Stroke.
-                Row {
-                    visible: panel.backend.selectionCount > 0
-                    spacing: 8
-                    CheckBox {
-                        text: "Stroke"
-                        checked: panel.backend.styleStrokeOn
-                        onToggled: panel.backend.setStroke(panel.backend.styleStroke === "" ? "#000000" : panel.backend.styleStroke, checked)
-                    }
-                    Rectangle {
-                        width: 56; height: 24; radius: 3
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: panel.backend.styleStroke === "" ? "#000000" : panel.backend.styleStroke
-                        opacity: panel.backend.styleStrokeOn ? 1 : 0.35
-                        border.color: panel.pickerOpen === "stroke" ? "#2979ff" : "#808080"
-                        border.width: panel.pickerOpen === "stroke" ? 2 : 1
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: panel.pickerOpen = panel.pickerOpen === "stroke" ? "" : "stroke"
-                        }
-                    }
-                }
-                ColorPicker {
-                    visible: panel.backend.selectionCount > 0 && panel.pickerOpen === "stroke"
-                    width: parent.width
-                    value: Qt.color(panel.backend.styleStroke === "" ? "#000000" : panel.backend.styleStroke)
-                    onPicked: (c) => panel.backend.setStroke(String(c), true)
-                }
-
-                // Stroke width, in tenths of a unit.
-                Row {
-                    visible: panel.backend.selectionCount > 0
-                    spacing: 8
-                    enabled: panel.backend.styleStrokeOn
-                    Label { text: "Width"; anchors.verticalCenter: parent.verticalCenter }
-                    SpinBox {
-                        id: widthBox
-                        from: 0; to: 2000; stepSize: 5
-                        editable: true
-                        value: Math.round(panel.backend.styleStrokeWidth * 10)
-                        textFromValue: (v) => (v / 10).toFixed(1)
-                        valueFromText: (t) => Math.round(parseFloat(t) * 10)
-                        onValueModified: panel.backend.setStrokeWidth(value / 10)
-                    }
-                }
-            }
-
-            Section {
-                id: transSection
-                title: "Transparency"
-                width: column.width
-                visible: panel.backend.selectionCount > 0
-                height: visible ? implicitHeight : 0
-                // 0 none, 1 flat, 2 linear, 3 radial.
-                readonly property int mode: panel.backend.transparencyMode
-                readonly property bool fades: mode >= 2
-
-                Row {
-                    id: modeRow
-                    width: parent.width
-                    spacing: 4
-                    Repeater {
-                        model: ["None", "Flat", "Linear", "Radial"]
-                        delegate: Button {
-                            required property int index
-                            required property string modelData
-                            objectName: "fadeMode" + index
-                            width: (modeRow.width - 12) / 4
-                            text: modelData
-                            focusPolicy: Qt.NoFocus
-                            highlighted: transSection.mode === index
-                            onClicked: panel.backend.applyTransparencyMode(index)
-                            ToolTip.visible: hovered
-                            ToolTip.text: [
-                                "Solid: no transparency",
-                                "The same transparency over the whole shape",
-                                "Fade from one value to another across the shape",
-                                "Fade from the middle out to the edge, following the shape"
-                            ][index]
-                        }
-                    }
-                }
-
-                FadeRow {
-                    objectName: "fadeFlat"
-                    visible: transSection.mode === 1
-                    label: "Amount"
-                    percent: panel.backend.transparencyStart
-                    onEdited: (p) => panel.backend.applyTransparencyStart(p)
-                }
-                FadeRow {
-                    objectName: "fadeStart"
-                    visible: transSection.fades
-                    label: transSection.mode === 3 ? "Centre" : "Start"
-                    percent: panel.backend.transparencyStart
-                    onEdited: (p) => panel.backend.applyTransparencyStart(p)
-                }
-                FadeRow {
-                    objectName: "fadeEnd"
-                    visible: transSection.fades
-                    label: transSection.mode === 3 ? "Edge" : "End"
-                    percent: panel.backend.transparencyEnd
-                    onEdited: (p) => panel.backend.applyTransparencyEnd(p)
-                }
-
-                // The fade as a bar (dark where solid, white where invisible), with the swap button.
-                Row {
-                    visible: transSection.fades
-                    width: parent.width
-                    spacing: 6
-                    Rectangle {
-                        width: parent.width - swapButton.width - 6
-                        height: 24
-                        radius: 3
-                        color: "white"
-                        border.color: "#808080"
-                        Rectangle {
-                            anchors { fill: parent; margins: 1 }
-                            radius: 2
-                            gradient: Gradient {
-                                orientation: Gradient.Horizontal
-                                GradientStop { position: 0; color: Qt.rgba(0.15, 0.15, 0.15, 1 - panel.backend.transparencyStart / 100) }
-                                GradientStop { position: 1; color: Qt.rgba(0.15, 0.15, 0.15, 1 - panel.backend.transparencyEnd / 100) }
-                            }
-                        }
-                    }
-                    Button {
-                        id: swapButton
-                        objectName: "fadeSwap"
-                        width: 70
-                        height: 24
-                        text: "⇄  Swap"
-                        focusPolicy: Qt.NoFocus
-                        onClicked: panel.backend.swapTransparency()
-                        ToolTip.visible: hovered
-                        ToolTip.text: transSection.mode === 3 ? "Swap the centre and edge values" : "Swap the start and end values"
-                    }
-                }
-
-                // 0 runs left to right, 90 top to bottom.
-                FadeRow {
-                    objectName: "fadeAngle"
-                    visible: transSection.mode === 2
-                    label: "Angle"
-                    unit: "°"
-                    to: 355
-                    step: 5
-                    percent: panel.backend.transparencyAngle
-                    onEdited: (a) => panel.backend.applyTransparencyAngle(a)
-                }
-            }
 
             Section {
                 id: rectSection

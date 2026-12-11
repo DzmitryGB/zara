@@ -2603,11 +2603,11 @@ ApplicationWindow {
                 return null
             }
             function click(name, fx) {      // a real click on the control `name`, `fx` of the way across it
-                var it = find(panel, name)
+                var it = find(optbar, name)
                 if (!it || !it.visible) { console.log("fadecheck MISSING or hidden control " + name); return }
                 tc.mouseClick(it, it.width * (fx === undefined ? 0.5 : fx), it.height / 2, Qt.LeftButton, Qt.NoModifier)
             }
-            function slide(row, fx) { var r = find(panel, row); if (!r || !r.visible) { console.log("fadecheck MISSING or hidden " + row); return }
+            function slide(row, fx) { var r = find(optbar, row); if (!r || !r.visible) { console.log("fadecheck MISSING or hidden " + row); return }
                                       tc.mouseClick(r.slider, r.slider.width * fx, r.slider.height / 2, Qt.LeftButton, Qt.NoModifier) }
             var C = Qt.ControlModifier, CS = Qt.ControlModifier | Qt.ShiftModifier
             var steps = [
@@ -2617,10 +2617,10 @@ ApplicationWindow {
                 function() { drag(tl * 0.25, th * 0.25, tl * 0.75, th * 0.75); backend.setFill("#e53935", true)
                              root.activeTool = -1; log("two rectangles, the red one selected (expect mode 0)") },
                 function() { click("fadeMode1");  log("clicked Flat (expect mode 1, 50%)") },
-                function() { slide("fadeFlat", 0.8); log("flat slider clicked 80% across (expect about 80)") },
-                function() { click("fadeMode2");  log("clicked Linear (expect mode 2, start about 80, end 0)") },
+                function() { slide("fadeFlat", 0.8); log("flat slider clicked 80% across (expect about 85: the handle takes some of the width)") },
+                function() { click("fadeMode2");  log("clicked Linear (expect mode 2, start kept at about 85, end 0)") },
                 function() { slide("fadeEnd", 0.99); log("end slider clicked at the far right (expect end about 100)") },
-                function() { slide("fadeStart", 0.0); log("start slider clicked at the far left (expect start 0)") },
+                function() { slide("fadeStart", 0.012); log("start slider clicked at its far left, 1 px in (expect start 0)") },
                 function() { click("fadeSwap");   log("clicked Swap (expect start 100, end 0)") },
                 function() { slide("fadeAngle", 0.25); log("angle slider a quarter of the way (expect 90, snapped to 5 degree steps)") },
                 function() { click("fadeMode3");  log("clicked Radial (expect mode 3, start 100, end 0, angle 0)") },
@@ -2656,9 +2656,9 @@ ApplicationWindow {
                 var n = (stage - 1) / 2
                 stage++
                 if (n === steps.length - 1) root.closeConfirmed = true   // the document is modified; quit without asking
-                // After Flat, Linear (once both sliders are set) and Radial, also save the side panel.
+                // After Flat, Linear (once both sliders are set) and Radial, also save the options bar.
                 var panelToo = n === 4 || n === 8 || n === 10
-                save("f" + n, panelToo ? function() { save("p" + n, null, true, panel) } : null, n < steps.length - 1)
+                save("f" + n, panelToo ? function() { save("p" + n, null, true, optbar) } : null, n < steps.length - 1)
             }
         }
         // Stacking order with real key presses. Three overlapping rectangles (red, green, blue, drawn
@@ -2924,18 +2924,19 @@ ApplicationWindow {
                 backend.setStrokeWidth(5)
                 console.log("stylecheck after: fill=" + backend.styleFill + " stroke=" + backend.styleStroke
                             + " width=" + backend.styleStrokeWidth)
-                panel.pickerOpen = "fill"
+                optbar.openPicker("fill", optbar.fillSwatch())
                 stage = 3
             } else if (stage === 3) {
                 stage = 4
                 save("panel", function() {
+                    optbar.pickerPopup.close()
                     save("after", function() {
                         backend.undo(); backend.undo(); backend.undo()
                         console.log("stylecheck after 3 undos (fill run, stroke colour, width run): fill=" + backend.styleFill
                                     + " stroke=" + backend.styleStroke + " strokeOn=" + backend.styleStrokeOn
                                     + " width=" + backend.styleStrokeWidth + " canUndo=" + backend.canUndo)
                     }, false, null)
-                }, false, panel)
+                }, false, optbar.pickerPopup.contentItem)
             } else if (stage === 4) {
                 stage = 5
                 save("undone", null)
