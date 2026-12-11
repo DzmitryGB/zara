@@ -11,6 +11,7 @@ fn add(ed: &mut Editor, parent: ObjId, kind: Kind, t: Affine, fill: Option<[u8; 
     let style = Style {
         fill: fill.map(Paint::Solid),
         stroke: Some(Stroke::solid([0, 0, 0, 255], 2.0)),
+        ..Default::default()
     };
     let node = Node::new(id, kind).with_transform(t).with_style(style);
     let index = ed.doc.node(parent).unwrap().kind.children().len();

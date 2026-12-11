@@ -186,6 +186,7 @@ fn stroke_width_and_toggles_restyle_like_any_property() {
         Style {
             fill: Some(Paint::Solid(RED)),
             stroke: Some(Stroke::solid(BLUE, 1.0)),
+            ..Default::default()
         },
     );
     let cmd = ed.doc.restyle_command(&[a], |s| {

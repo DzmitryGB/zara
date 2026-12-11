@@ -94,10 +94,92 @@ impl Stroke {
     }
 }
 
+/// How see-through a shape is, fill and stroke together (a whole-shape setting, so the stroke
+/// does not show the fill through it where they overlap).
+///
+/// Values are transparency, not opacity: 0 is fully solid, 1 is invisible (the panel shows them
+/// as percentages). The gradients are laid out over the shape's own box, so they move, scale
+/// and rotate with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Transparency {
+    /// Fully solid.
+    #[default]
+    None,
+    /// The same everywhere.
+    Flat { value: f64 },
+    /// From `start` to `end` along a line through the middle of the box. `angle` is in degrees:
+    /// 0 runs left to right, 90 top to bottom.
+    Linear { start: f64, end: f64, angle: f64 },
+    /// From `start` in the middle to `end` at the edge of the ellipse that fits the box, so it
+    /// follows the shape's proportions.
+    Radial { start: f64, end: f64 },
+}
+
+impl Transparency {
+    pub fn is_none(&self) -> bool {
+        matches!(self, Transparency::None)
+    }
+
+    /// True if drawing with it would look the same as without: unset, or nothing see-through.
+    pub fn is_solid(&self) -> bool {
+        match *self {
+            Transparency::None => true,
+            Transparency::Flat { value } => value <= 0.0,
+            Transparency::Linear { start, end, .. } | Transparency::Radial { start, end } => {
+                start <= 0.0 && end <= 0.0
+            }
+        }
+    }
+
+    /// The same with every value forced into range (0 to 1, any angle) and anything not a
+    /// number treated as solid, so a damaged file cannot produce nonsense.
+    pub fn sanitized(self) -> Self {
+        let t = |v: f64| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        match self {
+            Transparency::None => Transparency::None,
+            Transparency::Flat { value } => Transparency::Flat { value: t(value) },
+            Transparency::Linear { start, end, angle } => Transparency::Linear {
+                start: t(start),
+                end: t(end),
+                angle: if angle.is_finite() { angle } else { 0.0 },
+            },
+            Transparency::Radial { start, end } => Transparency::Radial {
+                start: t(start),
+                end: t(end),
+            },
+        }
+    }
+
+    /// Start and end exchanged (a flat value or none is unchanged).
+    pub fn swapped(self) -> Self {
+        match self {
+            Transparency::Linear { start, end, angle } => Transparency::Linear {
+                start: end,
+                end: start,
+                angle,
+            },
+            Transparency::Radial { start, end } => Transparency::Radial {
+                start: end,
+                end: start,
+            },
+            other => other,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Style {
     pub fill: Option<Paint>,
     pub stroke: Option<Stroke>,
+    /// Older files have none, and files without any do not write it.
+    #[serde(default, skip_serializing_if = "Transparency::is_none")]
+    pub transparency: Transparency,
 }
 
 impl Style {
@@ -105,6 +187,7 @@ impl Style {
         Self {
             fill: Some(Paint::Solid(color)),
             stroke: None,
+            ..Default::default()
         }
     }
 }

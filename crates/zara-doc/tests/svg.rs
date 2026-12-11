@@ -38,6 +38,7 @@ fn filled(c: [u8; 4]) -> Style {
     Style {
         fill: Some(Paint::Solid(c)),
         stroke: None,
+        ..Default::default()
     }
 }
 
@@ -211,6 +212,7 @@ fn style_attributes_cover_strokes_opacity_and_dashes() {
         Style {
             fill: None,
             stroke: Some(st),
+            ..Default::default()
         },
     );
     let mut miter = Stroke::solid([0, 0, 0, 255], 2.0);
@@ -223,6 +225,7 @@ fn style_attributes_cover_strokes_opacity_and_dashes() {
         Style {
             fill: Some(Paint::Solid([255, 255, 255, 51])),
             stroke: Some(miter),
+            ..Default::default()
         },
     );
     let svg = to_svg(&ed.doc);
@@ -275,6 +278,7 @@ fn identical_gradients_are_defined_once() {
             Style {
                 fill: Some(lin([255, 0, 0, 255])),
                 stroke: None,
+                ..Default::default()
             },
         );
     }
@@ -286,6 +290,7 @@ fn identical_gradients_are_defined_once() {
         Style {
             fill: Some(lin([0, 255, 0, 255])),
             stroke: None,
+            ..Default::default()
         },
     );
     shape(
@@ -310,6 +315,7 @@ fn identical_gradients_are_defined_once() {
                 ],
             }),
             stroke: None,
+            ..Default::default()
         },
     );
     let svg = to_svg(&ed.doc);
@@ -443,6 +449,7 @@ fn exported_svg_renders_like_the_document() {
         Style {
             fill: Some(Paint::Solid([220, 60, 40, 255])),
             stroke: Some(Stroke::solid([20, 20, 20, 255], 4.0)),
+            ..Default::default()
         },
     );
     shape(
@@ -466,6 +473,7 @@ fn exported_svg_renders_like_the_document() {
         Style {
             fill: Some(Paint::Solid([30, 160, 80, 255])),
             stroke: Some(Stroke::solid([0, 60, 20, 255], 3.0)),
+            ..Default::default()
         },
     );
     compare(&ed, "solid shapes");
@@ -512,6 +520,7 @@ fn exported_svg_renders_like_the_document() {
                     offset: 2.0,
                 }),
             }),
+            ..Default::default()
         },
     );
     shape(
@@ -536,6 +545,7 @@ fn exported_svg_renders_like_the_document() {
                 ],
             }),
             stroke: None,
+            ..Default::default()
         },
     );
     compare(&ed, "gradients, transforms, dashes");
@@ -573,6 +583,7 @@ fn exported_svg_renders_like_the_document() {
                 ],
             }),
             stroke: None,
+            ..Default::default()
         },
     );
     shape(
@@ -601,6 +612,7 @@ fn exported_svg_renders_like_the_document() {
                 ],
             }),
             stroke: None,
+            ..Default::default()
         },
     );
     compare(&ed, "gradients with their own transform");

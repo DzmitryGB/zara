@@ -60,6 +60,7 @@ pub fn shape_from_drag(tool: ShapeTool, a: Point, b: Point, o: ShapeOpts) -> Opt
             let style = Style {
                 fill: Some(Paint::Solid(DEFAULT_FILL)),
                 stroke: Some(Stroke::solid(DEFAULT_STROKE, 1.0)),
+                ..Default::default()
             };
             Some(if tool == ShapeTool::Rect {
                 NewShape {
@@ -96,6 +97,7 @@ pub fn shape_from_drag(tool: ShapeTool, a: Point, b: Point, o: ShapeOpts) -> Opt
                 style: Style {
                     fill: None,
                     stroke: Some(Stroke::solid(DEFAULT_STROKE, 2.0)),
+                    ..Default::default()
                 },
             })
         }
@@ -121,6 +123,7 @@ pub fn shape_from_pen(path: &crate::pen::PenPath) -> Option<NewShape> {
                 DEFAULT_STROKE,
                 if path.closed { 1.0 } else { 2.0 },
             )),
+            ..Default::default()
         },
     })
 }
@@ -200,6 +203,7 @@ pub fn text_shape(
         style: Style {
             fill: Some(Paint::Solid(DEFAULT_TEXT)),
             stroke: None,
+            ..Default::default()
         },
     }
 }

@@ -265,6 +265,7 @@ fn inside_a_scaled_group_the_shape_still_ends_up_where_the_user_dragged_it() {
     .with_style(Style {
         fill: Some(Paint::Solid([1, 2, 3, 255])),
         stroke: Some(Stroke::solid([0, 0, 0, 255], 2.0)),
+        ..Default::default()
     });
     ed.exec(Command::Add {
         parent: Some(gid),

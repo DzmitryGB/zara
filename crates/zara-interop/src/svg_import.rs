@@ -410,7 +410,11 @@ impl Builder {
         name: Option<String>,
     ) {
         let id = ed.doc.alloc_id();
-        let mut n = Node::new(id, Kind::Path(path)).with_style(Style { fill, stroke });
+        let mut n = Node::new(id, Kind::Path(path)).with_style(Style {
+            fill,
+            stroke,
+            ..Default::default()
+        });
         n.name = name;
         self.push(parent, n);
         self.shapes += 1;

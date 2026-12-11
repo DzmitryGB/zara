@@ -111,6 +111,7 @@ fn stroke_only_shape_hits_on_the_line_not_inside() {
     let n = Node::new(id, Kind::Path(path)).with_style(Style {
         fill: None,
         stroke: Some(Stroke::solid([0, 0, 0, 255], 6.0)),
+        ..Default::default()
     });
     add(&mut ed, l, SubTree::single(n));
     assert_eq!(ed.doc.hit_test(Point::new(50.0, 2.0), 0.0), Some(id)); // on the edge
@@ -338,6 +339,7 @@ fn thousand_undo_steps_round_trip_exactly() {
                     style: Box::new(Style {
                         fill: Some(Paint::Solid([rng.next() as u8, 1, 2, 255])),
                         stroke: Some(Stroke::solid([0, 0, 0, 255], rng.f() * 8.0)),
+                        ..Default::default()
                     }),
                 })
             }
@@ -467,6 +469,7 @@ fn sample_doc() -> Editor {
             cap: Cap::Round,
             ..Stroke::solid([0, 0, 0, 255], 2.5)
         }),
+        ..Default::default()
     });
     add(&mut ed, gid, SubTree::single(n));
     ed
@@ -571,6 +574,7 @@ fn document_styles_render_to_pixels() {
             ],
         }),
         stroke: Some(Stroke::solid([0, 0, 0, 255], 12.0)),
+        ..Default::default()
     });
     add(&mut ed, l, SubTree::single(node));
 

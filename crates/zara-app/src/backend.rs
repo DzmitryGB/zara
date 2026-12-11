@@ -1211,6 +1211,7 @@ fn demo_document(n: usize) -> Editor {
             .with_style(Style {
                 fill: Some(fill),
                 stroke,
+                ..Default::default()
             });
         cmds.push(Command::Add {
             parent: Some(layer),
