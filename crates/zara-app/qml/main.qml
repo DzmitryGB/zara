@@ -1462,8 +1462,7 @@ ApplicationWindow {
         onLinkedChanged: ui.keepProportions = linked
         // The width follows where the panel will be, not its animated edge, so the bar does not re-lay
         // itself out on every frame of the slide.
-        anchors { left: parent.left; right: parent.right; top: parent.top
-                  rightMargin: root.chromeHidden ? 0 : panel.width
+        anchors { left: parent.left; right: root.chromeHidden ? parent.right : panel.left; top: parent.top
                   topMargin: root.chromeHidden ? -height : 0 }
         // Like the panel, it slides away and fades while the canvas takes its place at once.
         opacity: root.chromeHidden ? 0 : 1
