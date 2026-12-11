@@ -23,6 +23,7 @@ ApplicationWindow {
     onActiveToolChanged: {
         if (activeTool !== 5 && backend.penSvg !== "") backend.penFinish()
         if (activeTool !== 6) backend.nodeExit()
+        else backend.nodeEnter()     // a selected path is ready to edit, no extra click needed
         if (activeTool !== 7) backend.textExit()
     }
     // Where the corner-radius handle of the selected rectangle is, in world space, or null. The
@@ -428,6 +429,8 @@ ApplicationWindow {
             "break": "Select an anchor in the middle of an open path, or any anchor of a closed one."
         }
         pathOpStatus = r === 0 ? "" : r === 1 ? why[name] : "That could not be done."
+        // A converted shape is now a path: switch to the Node tool so its nodes can be edited at once.
+        if (name === "toPath" && r === 0) activeTool = 6
     }
     // Stacking order: 0 front, 1 forward one step, 2 backward one step, 3 back.
     function arrangeCmd(how) {
@@ -908,12 +911,50 @@ ApplicationWindow {
             }
             onCanceled: abortGesture()
             // Double-clicking text with the select tool (or the text tool) edits it.
+            // With the Node tool, double-clicking a path's line adds a node there. With the select tool,
+            // double-clicking a path switches to the Node tool to edit it.
             onDoubleClicked: (m) => {
+                var wx = canvas.worldX(m.x), wy = canvas.worldY(m.y)
+                if (root.activeTool === 6) { backend.nodeAddAt(wx, wy, worldTol()); return }
                 if (root.activeTool !== -1 && root.activeTool !== 7) return
                 var wasText = root.activeTool === 7
                 root.activeTool = 7
-                if (!backend.textBeginAt(canvas.worldX(m.x), canvas.worldY(m.y), worldTol()) && !wasText)
+                if (!backend.textBeginAt(wx, wy, worldTol()) && !wasText) {
                     root.activeTool = -1
+                    if (backend.nodePress(wx, wy, worldTol(), 0) === 4) {
+                        backend.nodeRelease()
+                        root.activeTool = 6
+                    }
+                }
+            }
+
+            // Right-click in the Node tool: a menu for the node or the line under the pointer.
+            TapHandler {
+                acceptedButtons: Qt.RightButton
+                enabled: root.activeTool === 6
+                onTapped: (ep, button) => {
+                    var x = ep.position.x, y = ep.position.y
+                    var wx = canvas.worldX(x), wy = canvas.worldY(y)
+                    var kind = backend.nodeContext(wx, wy, tool.worldTol())
+                    if (kind === 1) nodeMenu.popup(x, y)
+                    else if (kind === 2) { lineMenu.wx = wx; lineMenu.wy = wy; lineMenu.popup(x, y) }
+                }
+            }
+            Menu {
+                id: nodeMenu
+                MenuItem { text: "Break at Node"; onTriggered: root.pathCmd("break") }
+                MenuItem { text: "Delete Node"; onTriggered: backend.nodeDelete() }
+                MenuItem { text: "Smooth / Corner"; onTriggered: backend.nodeToggleSmooth() }
+            }
+            Menu {
+                id: lineMenu
+                property real wx: 0
+                property real wy: 0
+                MenuItem { text: "Add Node Here"; onTriggered: backend.nodeAddAt(lineMenu.wx, lineMenu.wy, tool.worldTol()) }
+                MenuItem {
+                    text: "Add Node and Break Here"
+                    onTriggered: root.pathOpStatus = backend.nodeBreakAt(lineMenu.wx, lineMenu.wy, tool.worldTol()) === 0 ? "" : "That could not be done."
+                }
             }
         }
 
@@ -2113,6 +2154,80 @@ ApplicationWindow {
                 stage++
             }
         }
+        // Node tool after Convert to Path, and adding nodes by double-click, with real mouse events:
+        // a rectangle is drawn and converted (the Node tool must come up on it with its 4 nodes showing),
+        // double-clicking the top edge adds a node and selects it, Break at Node cuts there, undo steps
+        // back, and the right-click context says "line" on the line and "anchor" on an anchor.
+        function nodeaddScript() {
+            if (!idle()) return
+            var tl = canvas.width, th = canvas.height
+            function nodes() { var j = backend.nodesJson; return j === "" ? 0 : JSON.parse(j).subs[0].a.length }
+            function subs() { var j = backend.nodesJson; return j === "" ? 0 : JSON.parse(j).subs.length }
+            function log(what) {
+                console.log("nodeaddcheck " + what + ": tool=" + root.activeTool + " nodes=" + nodes() + " subpaths=" + subs()
+                            + " nodeSelected=" + backend.nodeSelected + " objects=" + backend.objectCount)
+            }
+            function drag(x0, y0, x1, y1) {
+                tc.mousePress(tool, x0, y0, Qt.LeftButton, Qt.NoModifier)
+                for (var i = 1; i <= 10; i++)
+                    tc.mouseMove(tool, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10, 0, Qt.LeftButton)
+                tc.mouseRelease(tool, x1, y1, Qt.LeftButton, Qt.NoModifier)
+            }
+            // Screen position of a world point.
+            function sx(wx) { return wx * canvas.scale - canvas.panX / canvas.dpr }
+            function sy(wy) { return wy * canvas.scale - canvas.panY / canvas.dpr }
+            var steps = [
+                function() { tc = Qt.createQmlObject('import QtQuick; import QtTest; TestCase { when: false }', root, "tc")
+                             backend.newDocument(); root.activeTool = 0
+                             drag(tl * 0.25, th * 0.3, tl * 0.6, th * 0.65)
+                             log("rectangle drawn (rectangle tool)") },
+                function() { root.pathCmd("toPath"); log("after To path (expect tool=6, 4 nodes showing, none selected)") },
+                function() {
+                    // The middle of the top edge, in screen pixels, from the path's own nodes.
+                    var d = JSON.parse(backend.nodesJson).subs[0].a
+                    var xs = d.map(function(q) { return q[0] }), ys = d.map(function(q) { return q[1] })
+                    var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs), y0 = Math.min.apply(null, ys)
+                    tc.mouseDoubleClickSequence(tool, sx((x0 + x1) / 2), sy(y0), Qt.LeftButton, Qt.NoModifier)
+                    log("double-click on the top edge (expect 5 nodes, the new one selected)") },
+                function() { log("break at the selected node: status " + backend.breakAtNode() + " (expect subpaths=1, open, 6 anchors: the cut node at both ends)") },
+                function() { backend.undo(); log("undo the break (expect 5 nodes, closed)") },
+                function() { backend.undo(); log("undo the added node (expect 4 nodes)") },
+                function() {
+                    var d = JSON.parse(backend.nodesJson).subs[0].a
+                    var xs = d.map(function(q) { return q[0] }), ys = d.map(function(q) { return q[1] })
+                    var mx = (Math.min.apply(null, xs) + Math.max.apply(null, xs)) / 2, ty = Math.min.apply(null, ys)
+                    var onLine = backend.nodeContext(mx, ty, 7 / canvas.scale)
+                    var onAnchor = backend.nodeContext(d[0][0], d[0][1], 7 / canvas.scale)
+                    var off = backend.nodeContext(mx, ty + 80, 7 / canvas.scale)
+                    console.log("nodeaddcheck context (expect line=2 anchor=1 empty=0): line=" + onLine + " anchor=" + onAnchor + " empty=" + off)
+                    var r = backend.nodeBreakAt(mx, ty, 7 / canvas.scale)
+                    log("add node and break here: status " + r + " (expect 0; the cut leaves the node at both ends: 6 anchors, open)") },
+                function() { backend.undo(); backend.undo(); log("two undos (expect 4 nodes closed again)") },
+                function() { backend.nodeExit(); root.activeTool = 0
+                             drag(tl * 0.7, th * 0.1, tl * 0.9, th * 0.25)    // a second rectangle
+                             root.pathCmd("toPath") },                         // converted: the Node tool is up on it
+                function() {
+                    var d = JSON.parse(backend.nodesJson).subs[0].a
+                    var xs = d.map(function(q) { return q[0] }), ys = d.map(function(q) { return q[1] })
+                    var lo = Math.min.apply(null, xs), hi = Math.max.apply(null, xs)
+                    stash = [lo + 0.3 * (hi - lo), Math.min.apply(null, ys)]   // on the line, clear of the handles
+                    root.activeTool = -1
+                    log("back on the select tool (expect tool=-1, no nodes showing)") },
+                function() {
+                    // Double-click the path's top edge with the select tool: it switches to the Node tool.
+                    tc.mouseDoubleClickSequence(tool, sx(stash[0]), sy(stash[1]), Qt.LeftButton, Qt.NoModifier)
+                    log("select tool, double-click a path (expect tool=6 with its 4 nodes showing)") },
+            ]
+            if (stage % 2 === 0) {
+                var i = stage / 2
+                if (i >= steps.length) { root.closeConfirmed = true; Qt.quit(); return }
+                steps[i]()
+                stage++
+            } else {
+                stage++
+                if (stage / 2 - 1 === 2 || stage / 2 - 1 === 3) save("n" + (stage / 2 - 1), null, true)
+            }
+        }
         // Stacking order with real key presses. Three overlapping rectangles (red, green, blue, drawn
         // in that order, each pair overlapping where the third does not reach, so every stacking
         // order paints different pixels); then Ctrl+B / Ctrl+F / Ctrl+Shift+B / Ctrl+Shift+F on the blue one. The frames
@@ -2163,6 +2278,7 @@ ApplicationWindow {
         }
         // a corner handle dragged to scale what was drawn (it must not draw a second rectangle).
         property var tc: null
+        property var stash: [0, 0]     // a position carried from one scripted step to the next
         function cornersScript() {
             if (!idle()) return
             var tl = canvas.width, th = canvas.height
@@ -2553,6 +2669,7 @@ ApplicationWindow {
             if (kind === "corners") { cornersScript(); return }
             if (kind === "arrange") { arrangeScript(); return }
             if (kind === "topath") { topathScript(); return }
+            if (kind === "nodeadd") { nodeaddScript(); return }
             if (kind === "bool") { boolScript(); return }
             if (kind === "paths") { pathsScript(); return }
             if (kind === "svg") { svgScript(); return }

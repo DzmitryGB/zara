@@ -376,6 +376,30 @@ pub mod qobject {
         #[cxx_name = "nodeExit"]
         fn node_exit(self: Pin<&mut Backend>);
 
+        /// The node tool was chosen: if one path is selected, edit its nodes right away.
+        #[qinvokable]
+        #[cxx_name = "nodeEnter"]
+        fn node_enter(self: Pin<&mut Backend>);
+
+        /// Node tool, double-click: add an anchor on the edited path's line at this point and
+        /// select it. Returns 1 if added, 0 if the point is not on the line (or is on an
+        /// existing anchor or handle).
+        #[qinvokable]
+        #[cxx_name = "nodeAddAt"]
+        fn node_add_at(self: Pin<&mut Backend>, x: f64, y: f64, tol: f64) -> i32;
+
+        /// Node tool, right-click: what is under the point. Returns 1 for an anchor (now
+        /// selected), 2 for a point on the path's line, 0 for anything else.
+        #[qinvokable]
+        #[cxx_name = "nodeContext"]
+        fn node_context(self: Pin<&mut Backend>, x: f64, y: f64, tol: f64) -> i32;
+
+        /// Add an anchor on the line at this point and cut the path there, as `nodeAddAt`
+        /// followed by `breakAtNode`. Returns 0 on success, 1 if the point is not on the line.
+        #[qinvokable]
+        #[cxx_name = "nodeBreakAt"]
+        fn node_break_at(self: Pin<&mut Backend>, x: f64, y: f64, tol: f64) -> i32;
+
         /// Text tool, mouse down. Returns 1 when it landed on text (now being edited, caret
         /// placed) and 2 when it starts new text (finished by `textEnd`).
         #[qinvokable]
@@ -1385,6 +1409,41 @@ impl BackendRust {
     }
 
     /// Handle a press under the node tool; see `node_press` for the return value.
+    /// Split the edited path's nearest segment (within `tol` of `p`) with a new anchor that leaves
+    /// the shape unchanged. One undo step. Returns the new anchor.
+    fn insert_node_at(&mut self, p: Point, tol: f64) -> Option<NodeRef> {
+        let (np, _) = self.node_obj.and_then(|id| self.node_world(id))?;
+        let h = np.nearest_segment(p).filter(|h| h.distance <= tol)?;
+        let mut added = None;
+        self.edit_nodes(false, |np| {
+            added = np.insert_at(h.sub, h.seg, h.t);
+            added.is_some()
+        });
+        added
+    }
+
+    /// Cut the edited path at the selected anchor. 0 done, 1 nothing to cut there, 3 failed.
+    fn break_selected(&mut self) -> i32 {
+        let (Some(id), Some(n)) = (self.node_obj, self.node_sel) else {
+            return 1;
+        };
+        let Some(ed) = self.editor.as_mut() else {
+            return 3;
+        };
+        ed.seal();
+        match ed.break_path(id, n) {
+            Ok((_, dirty)) => {
+                // Anchor numbering changed (a closed path is rotated), so drop the anchor.
+                self.node_sel = None;
+                self.node_grab = None;
+                self.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+                0
+            }
+            Err(zara_doc::DocError::NothingToDo) => 1,
+            Err(_) => 3,
+        }
+    }
+
     fn node_press_at(&mut self, p: Point, tol: f64, flags: i32) -> i32 {
         if let Some((np, _)) = self.node_obj.and_then(|id| self.node_world(id)) {
             match np.hit(p, tol) {
@@ -1403,17 +1462,11 @@ impl BackendRust {
             }
             // Alt on a segment splits it and grabs the new anchor.
             if flags & FLAG_FROM_CENTER != 0 {
-                if let Some(h) = np.nearest_segment(p).filter(|h| h.distance <= tol) {
-                    let mut added = None;
-                    if self.edit_nodes(false, |np| {
-                        added = np.insert_at(h.sub, h.seg, h.t);
-                        added.is_some()
-                    }) {
-                        self.node_sel = added;
-                        self.node_grab = added.map(NodeGrab::Anchor);
-                        self.node_last = p;
-                        return 3;
-                    }
+                if let Some(n) = self.insert_node_at(p, tol) {
+                    self.node_sel = Some(n);
+                    self.node_grab = Some(NodeGrab::Anchor(n));
+                    self.node_last = p;
+                    return 3;
                 }
             }
         }
@@ -2167,25 +2220,88 @@ impl qobject::Backend {
     }
 
     pub fn break_at_node(mut self: Pin<&mut Self>) -> i32 {
-        let status = {
+        let status = self.as_mut().rust_mut().get_mut().break_selected();
+        self.sync();
+        status
+    }
+
+    pub fn node_enter(mut self: Pin<&mut Self>) {
+        {
             let this = self.as_mut().rust_mut().get_mut();
-            let (Some(id), Some(n)) = (this.node_obj, this.node_sel) else {
-                return 1;
+            let one_path = match (this.selection.ids(), this.editor.as_ref()) {
+                ([id], Some(ed))
+                    if matches!(ed.doc.node(*id).map(|n| &n.kind), Some(Kind::Path(_))) =>
+                {
+                    Some(*id)
+                }
+                _ => None,
             };
-            let Some(ed) = this.editor.as_mut() else {
-                return 3;
-            };
-            ed.seal();
-            match ed.break_path(id, n) {
-                Ok((_, dirty)) => {
-                    // Anchor numbering changed (a closed path is rotated), so drop the anchor.
-                    this.node_sel = None;
+            if one_path.is_some() {
+                this.node_obj = one_path;
+                this.node_sel = None;
+                this.node_grab = None;
+            }
+        }
+        self.sync();
+    }
+
+    pub fn node_add_at(mut self: Pin<&mut Self>, x: f64, y: f64, tol: f64) -> i32 {
+        let added = {
+            let this = self.as_mut().rust_mut().get_mut();
+            let p = Point::new(x, y);
+            let on_existing = this
+                .node_obj
+                .and_then(|id| this.node_world(id))
+                .is_none_or(|(np, _)| np.hit(p, tol).is_some());
+            if on_existing {
+                false
+            } else if let Some(n) = this.insert_node_at(p, tol) {
+                this.node_sel = Some(n);
+                this.node_grab = None;
+                true
+            } else {
+                false
+            }
+        };
+        self.sync();
+        i32::from(added)
+    }
+
+    pub fn node_context(mut self: Pin<&mut Self>, x: f64, y: f64, tol: f64) -> i32 {
+        let r = {
+            let this = self.as_mut().rust_mut().get_mut();
+            let p = Point::new(x, y);
+            match this.node_obj.and_then(|id| this.node_world(id)) {
+                None => {
+                    // Nothing being edited: a right-click picks the path under it, as a click does.
                     this.node_grab = None;
-                    this.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+                    this.node_press_at(p, tol, 0);
                     0
                 }
-                Err(zara_doc::DocError::NothingToDo) => 1,
-                Err(_) => 3,
+                Some((np, _)) => match np.hit(p, tol) {
+                    Some(NodeHit::Anchor(n)) => {
+                        this.node_sel = Some(n);
+                        1
+                    }
+                    Some(NodeHit::Handle(..)) => 0,
+                    None if np.nearest_segment(p).is_some_and(|h| h.distance <= tol) => 2,
+                    None => 0,
+                },
+            }
+        };
+        self.sync();
+        r
+    }
+
+    pub fn node_break_at(mut self: Pin<&mut Self>, x: f64, y: f64, tol: f64) -> i32 {
+        let status = {
+            let this = self.as_mut().rust_mut().get_mut();
+            match this.insert_node_at(Point::new(x, y), tol) {
+                Some(n) => {
+                    this.node_sel = Some(n);
+                    this.break_selected()
+                }
+                None => 1,
             }
         };
         self.sync();
