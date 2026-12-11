@@ -1,6 +1,7 @@
 //! Document core (M1): scene graph with stable object IDs, styles,
 //! command-based undo/redo, R-tree hit testing and the native file format.
 
+pub mod arrange;
 pub mod base64;
 pub mod boolean;
 mod clip;
