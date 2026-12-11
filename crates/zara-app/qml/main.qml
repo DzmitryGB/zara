@@ -23,6 +23,17 @@ ApplicationWindow {
         // Where the tool dock floats: "left" (the default), "right", "top" or "bottom".
         property string toolbarSide: "left"
     }
+    // What the window was before fullscreen (windowed or maximised), so leaving fullscreen puts it back
+    // the way it was instead of always un-maximising.
+    property int beforeFullscreen: Window.Windowed
+    function toggleFullscreen() {
+        if (root.visibility === Window.FullScreen) {
+            root.visibility = root.beforeFullscreen
+        } else {
+            root.beforeFullscreen = root.visibility === Window.Maximized ? Window.Maximized : Window.Windowed
+            root.visibility = Window.FullScreen
+        }
+    }
     // True while the toolbars and panels are hidden (Tab).
     property bool chromeHidden: false
     // True while the keyboard is typing into a text box (the canvas's text, or a number box in the
@@ -498,7 +509,7 @@ ApplicationWindow {
         id: actFullscreen
         text: root.visibility === Window.FullScreen ? "Leave &Fullscreen" : "&Fullscreen"
         shortcut: "F11"
-        onTriggered: root.visibility = root.visibility === Window.FullScreen ? Window.Windowed : Window.FullScreen
+        onTriggered: root.toggleFullscreen()
     }
     ActionGroup { id: sideGroup }
     Action { id: actSideLeft; text: "&Left"; checkable: true; ActionGroup.group: sideGroup; checked: ui.toolbarSide === "left"; onTriggered: ui.toolbarSide = "left" }
@@ -2396,8 +2407,13 @@ ApplicationWindow {
                 function() { tc.keyClick(Qt.Key_A); console.log("tabcheck typing: textEditing=" + backend.textEditing) },
                 function() { tc.keyClick(Qt.Key_Tab); log("Tab while typing text (expect hidden=false: Tab is an ordinary key there)") },
                 function() { tc.keyClick(Qt.Key_Escape); root.activeTool = -1 },
-                function() { tc.keyClick(Qt.Key_F11); console.log("tabcheck after F11: visibility=" + root.visibility + " (Window.FullScreen=" + Window.FullScreen + ", Windowed=" + Window.Windowed + ")") },
-                function() { tc.keyClick(Qt.Key_F11); console.log("tabcheck after F11 again: visibility=" + root.visibility) },
+                function() { root.visibility = Window.Maximized },
+                function() { console.log("tabcheck maximised: visibility=" + root.visibility + " (Maximized=" + Window.Maximized + ")"); tc.keyClick(Qt.Key_F11) },
+                function() { console.log("tabcheck F11 from maximised: visibility=" + root.visibility + " (FullScreen=" + Window.FullScreen + ")"); tc.keyClick(Qt.Key_F11) },
+                function() { console.log("tabcheck F11 again, expect back to maximised: visibility=" + root.visibility + " (Maximized=" + Window.Maximized + ")"); root.visibility = Window.Windowed },
+                function() { tc.keyClick(Qt.Key_F11) },
+                function() { tc.keyClick(Qt.Key_F11) },
+                function() { console.log("tabcheck F11 twice from windowed: visibility=" + root.visibility + " (Windowed=" + Window.Windowed + ")") },
             ]
             if (stage % 2 === 0) {
                 var i = stage / 2
