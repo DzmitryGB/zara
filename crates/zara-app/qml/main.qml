@@ -612,12 +612,6 @@ ApplicationWindow {
         id: panel
         backend: backend
         pathStatus: root.pathOpStatus
-        rectActive: root.activeTool === 0 || backend.rectSelected
-        textActive: root.activeTool === 7 || backend.textEditing
-        onTextStyle: (json) => {
-            backend.textSetStyle(json)
-            if (backend.textEditing) tool.forceActiveFocus()    // keep typing into the text
-        }
         onPathOp: (op) => root.pathOp(op)
         onPathCommand: (name) => root.pathCmd(name)
         anchors { right: parent.right; top: parent.top; bottom: parent.bottom; rightMargin: root.chromeHidden ? -width : 0 }
@@ -1422,6 +1416,14 @@ ApplicationWindow {
         id: optbar
         backend: backend
         z: 10
+        rectActive: root.activeTool === 0 || backend.rectSelected
+        textActive: root.activeTool === 7 || backend.textEditing
+        nodeActive: root.activeTool === 6
+        onTextStyle: (json) => {
+            backend.textSetStyle(json)
+            if (backend.textEditing) tool.forceActiveFocus()    // keep typing into the text
+        }
+        onPathCommand: (name) => root.pathCmd(name)
         linked: ui.keepProportions
         onLinkedChanged: ui.keepProportions = linked
         anchors { left: parent.left; right: root.chromeHidden ? parent.right : panel.left; top: parent.top
@@ -2366,6 +2368,93 @@ ApplicationWindow {
                 stage++
             }
         }
+        // The tool options in the bar, with real clicks and typing: the rectangle's corner radius (one undo
+        // step), text font/size/bold/align/line height while a text is being typed (the typing carries on
+        // afterwards), the node buttons (enabled only with a node selected), and each tool's options
+        // showing only for that tool.
+        function toolOptsScript() {
+            if (!idle()) return
+            var tl = canvas.width, th = canvas.height
+            function find(item, name) {
+                if (item.objectName === name) return item
+                for (var i = 0; i < item.children.length; ++i) { var r = find(item.children[i], name); if (r) return r }
+                return null
+            }
+            function vis(name) { var it = find(optbar, name); return it && it.visible ? "shown" : "hidden" }
+            function ts() { return backend.textStyle === "" ? {} : JSON.parse(backend.textStyle) }
+            function nodes() { var j = backend.nodesJson; return j === "" ? "-" : JSON.parse(j).subs.map(function(q) { return q.a.length }).join("+") }
+            function log(what) {
+                console.log("toolcheck " + what + ": tool=" + root.activeTool + " radiusBox=" + vis("radiusBox") + " text=" + vis("textGroup")
+                            + " node=" + vis("nodeGroup") + " objects=" + backend.objectCount + " sel=" + backend.selectionCount)
+            }
+            function drag(x0, y0, x1, y1) {
+                tc.mousePress(tool, x0, y0, Qt.LeftButton, Qt.NoModifier)
+                for (var i = 1; i <= 10; i++)
+                    tc.mouseMove(tool, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10, 0, Qt.LeftButton)
+                tc.mouseRelease(tool, x1, y1, Qt.LeftButton, Qt.NoModifier)
+            }
+            function typeInto(name, text) {
+                var box = find(optbar, name)
+                tc.mouseClick(box.field, 10, 10, Qt.LeftButton, Qt.NoModifier)
+                tc.keyClick(Qt.Key_A, Qt.ControlModifier)
+                for (var c = 0; c < text.length; c++) tc.keyClick(text.charAt(c))
+                tc.keyClick(Qt.Key_Return)
+            }
+            function press(name) { var b = find(optbar, name); tc.mouseClick(b, b.width / 2, b.height / 2, Qt.LeftButton, Qt.NoModifier) }
+            function sx(wx) { return wx * canvas.scale - canvas.panX / canvas.dpr }
+            function sy(wy) { return wy * canvas.scale - canvas.panY / canvas.dpr }
+            var C = Qt.ControlModifier, CS = Qt.ControlModifier | Qt.ShiftModifier
+            var steps = [
+                function() { tc = Qt.createQmlObject('import QtQuick; import QtTest; TestCase { when: false }', root, "tc")
+                             backend.newDocument(); root.activeTool = 0; log("rectangle tool (expect only the radius box)") },
+                function() { drag(tl * 0.2, th * 0.15, tl * 0.6, th * 0.5); log("rectangle drawn") },
+                function() { typeInto("radiusBox", "25") },
+                function() { console.log("toolcheck radius typed 25 + Enter: cornerRadius=" + backend.cornerRadius + " rectSelected=" + backend.rectSelected + " canvasFocus=" + (root.activeFocusItem === tool)) },
+                function() { tc.keyClick(Qt.Key_Z, C) },
+                function() { console.log("toolcheck Ctrl+Z (expect radius back to 0, rectangle kept, one step): cornerRadius=" + backend.cornerRadius + " objects=" + backend.objectCount) },
+                function() { tc.keyClick(Qt.Key_Z, CS) },
+                function() { console.log("toolcheck Ctrl+Shift+Z (expect 25): cornerRadius=" + backend.cornerRadius) },
+                function() { backend.clearSelection(); root.activeTool = 7; log("text tool, nothing selected (expect only the text options)") },
+                function() { tc.mouseClick(tool, tl * 0.25, th * 0.75, Qt.LeftButton, Qt.NoModifier); tc.keyClick("H"); tc.keyClick("i") },
+                function() { log("typed Hi on the canvas: editing=" + backend.textEditing + " fontsListed=" + (find(optbar, "fontFamily").count)) },
+                function() { typeInto("textSize", "40") },
+                function() { console.log("toolcheck size 40 + Enter: style.size=" + ts().size + " editing=" + backend.textEditing + " canvasFocus=" + (root.activeFocusItem === tool)) },
+                function() { tc.keyClick("!") },
+                function() { backend.textKey(14, "", 0); console.log("toolcheck typed ! with the real keyboard afterwards, text now: " + JSON.stringify(backend.textSelectedText()) + " (expect \"Hi!\")") },
+                function() { press("textBold") },
+                function() { console.log("toolcheck Bold clicked: weight=" + ts().weight + " editing=" + backend.textEditing) },
+                function() { press("textAligncenter") },
+                function() { console.log("toolcheck Centre clicked: align=" + ts().align + " checked=" + find(optbar, "textAligncenter").checked) },
+                function() { typeInto("textLineHeight", "150") },
+                function() { console.log("toolcheck line height 150 + Enter: lineHeight=" + ts().lineHeight) },
+                function() { tc.keyClick(Qt.Key_Escape); root.activeTool = 0; backend.clearSelection(); drag(tl * 0.5, th * 0.15, tl * 0.85, th * 0.5); root.pathCmd("toPath") },
+                function() { log("rectangle drawn and sent To path (expect the node tool with only the node options): nodes=" + nodes()
+                                 + " smooth/break enabled=" + find(optbar, "nodeSmooth").enabled + "/" + find(optbar, "nodeBreak").enabled) },
+                function() {
+                    var d = JSON.parse(backend.nodesJson).subs[0].a
+                    tc.mouseClick(tool, sx(d[0][0]), sy(d[0][1]), Qt.LeftButton, Qt.NoModifier) },
+                function() { console.log("toolcheck clicked a corner node: nodeSelected=" + backend.nodeSelected + " smooth=" + backend.nodeSmooth
+                                         + " buttons enabled=" + find(optbar, "nodeSmooth").enabled + "/" + find(optbar, "nodeBreak").enabled + " label='" + find(optbar, "nodeSmooth").text + "'") },
+                function() { press("nodeSmooth") },
+                function() { console.log("toolcheck pressed Make smooth: smooth=" + backend.nodeSmooth + " label='" + find(optbar, "nodeSmooth").text + "'") },
+                function() { press("nodeBreak") },
+                function() { console.log("toolcheck pressed Break: anchors per subpath=" + nodes() + " (expect an open path, one more anchor than before)") },
+                function() { tc.keyClick(Qt.Key_Z, C); tc.keyClick(Qt.Key_Z, C) },
+                function() { console.log("toolcheck two Ctrl+Z (the break, then the smoothing): anchors=" + nodes() + " smooth=" + backend.nodeSmooth) },
+                function() { root.activeTool = 5; log("pen tool (expect no tool options)") },
+            ]
+            if (stage % 2 === 0) {
+                var i = stage / 2
+                if (i >= steps.length) { root.closeConfirmed = true; Qt.quit(); return }
+                steps[i]()
+                stage++
+            } else {
+                var n = (stage - 1) / 2
+                stage++
+                if (n === steps.length - 1) root.closeConfirmed = true
+                save("o" + n, null, n < steps.length - 1, [10, 12, 16, 22, 24].indexOf(n) >= 0 ? optbar : null)
+            }
+        }
         // The width and height boxes, with real typing: a size lands exactly, Enter returns the keyboard to the
         // canvas (so the next Ctrl+Z is the document's undo), one edit is one undo step, the chain keeps the
         // proportions, Tab moves between boxes instead of hiding things, Escape and bad input put the old
@@ -3109,6 +3198,7 @@ ApplicationWindow {
             if (kind === "dock") { dockScript(); return }
             if (kind === "tab") { tabScript(); return }
             if (kind === "size") { sizeScript(); return }
+            if (kind === "toolopts") { toolOptsScript(); return }
             if (kind === "bool") { boolScript(); return }
             if (kind === "paths") { pathsScript(); return }
             if (kind === "svg") { svgScript(); return }

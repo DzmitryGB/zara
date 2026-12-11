@@ -13,6 +13,19 @@ Rectangle {
     default property alias extras: extraRow.data
     // Typing is done (Enter, Escape or leaving the box): the window should take the keyboard back.
     signal done()
+    // Change some fields of the text style; the argument is a JSON object of just those.
+    signal textStyle(string json)
+    // A path command that the window runs (it shares them with the menu): "break" and the like.
+    signal pathCommand(string name)
+    // Which tool's options show: the rectangle options (rectangle tool, or a rectangle selected), the
+    // text options (text tool, or text being edited) and the node options (node tool).
+    property bool rectActive: false
+    property bool textActive: false
+    property bool nodeActive: false
+    property var fonts: []
+    readonly property var ts: backend.textStyle === "" ? ({}) : JSON.parse(backend.textStyle)
+    // The installed fonts are listed the first time the text options are needed.
+    onTextActiveChanged: if (textActive && fonts.length === 0) fonts = JSON.parse(backend.fontFamilies())
 
     readonly property bool hasSel: backend.selectionCount > 0
     // The colour popup (fill or stroke), for the scenarios to look at.
@@ -54,6 +67,7 @@ Rectangle {
         property real value: 0
         property string unit: "px"
         property real minimum: 0.01
+        property real maximum: 1000000
         property alias field: tf
         property bool active: true
         signal committed(real v)
@@ -70,11 +84,11 @@ Rectangle {
             height: 28
             selectByMouse: true
             horizontalAlignment: Text.AlignRight
-            validator: DoubleValidator { bottom: nb.minimum; top: 1000000; decimals: 2; notation: DoubleValidator.StandardNotation }
+            validator: DoubleValidator { bottom: nb.minimum; top: nb.maximum; decimals: 2; notation: DoubleValidator.StandardNotation }
             onAccepted: { focus = false }                       // Enter: leaving the box commits it
             onEditingFinished: {
                 var v = parseFloat(text.replace(",", "."))
-                if (isFinite(v) && v >= nb.minimum && Math.abs(v - nb.value) > 1e-9) nb.committed(v)
+                if (isFinite(v) && v >= nb.minimum && v <= nb.maximum && Math.abs(v - nb.value) > 1e-9) nb.committed(v)
                 nb.refresh()
                 // Hand the keyboard back to the canvas, unless Tab is carrying it to the other box
                 // (checked a moment later, once the focus has settled).
@@ -120,6 +134,36 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             horizontalAlignment: Text.AlignRight
             text: Math.round(fr.percent) + fr.unit
+        }
+    }
+
+    // A text alignment button drawn as four lines (no icon font needed).
+    component AlignButton: Button {
+        id: ab
+        property string mode: "start"
+        property string tip: ""
+        width: 32; height: 28; padding: 0
+        focusPolicy: Qt.NoFocus
+        checkable: true
+        ToolTip.visible: hovered
+        ToolTip.delay: 400
+        ToolTip.text: ab.tip
+        contentItem: Item {
+            Column {
+                anchors.centerIn: parent
+                spacing: 2.5
+                Repeater {
+                    model: [14, 9, 14, 9]
+                    delegate: Rectangle {
+                        required property int modelData
+                        required property int index
+                        height: 1.6; radius: 0.8
+                        width: ab.mode === "justify" ? 14 : modelData
+                        color: ab.checked ? "#2979ff" : "#505050"
+                        x: ab.mode === "center" ? (14 - width) / 2 : ab.mode === "end" ? 14 - width : 0
+                    }
+                }
+            }
         }
     }
 
@@ -264,6 +308,120 @@ Rectangle {
                     active: bar.hasSel && bar.backend.styleStrokeOn
                     onCommitted: (v) => bar.backend.setStrokeWidth(v)
                     anchors.verticalCenter: parent.verticalCenter
+                }
+            }
+
+            // ---- Rectangle options ----
+            NumberBox {
+                objectName: "radiusBox"
+                visible: bar.rectActive
+                label: "Corner radius"
+                value: bar.backend.cornerRadius
+                minimum: 0
+                // Applies to the selected rectangles and to ones drawn next; too large is capped at half
+                // the shorter side.
+                onCommitted: (v) => bar.backend.applyCornerRadius(v)
+            }
+
+            // ---- Text options ----
+            Row {
+                id: textGroup
+                objectName: "textGroup"
+                visible: bar.textActive
+                spacing: 6
+                ComboBox {
+                    id: familyBox
+                    objectName: "fontFamily"
+                    width: 170; height: 28
+                    focusPolicy: Qt.NoFocus
+                    model: ["Default sans-serif"].concat(bar.fonts)
+                    displayText: bar.ts.family === undefined || bar.ts.family === "" ? "Default sans-serif" : bar.ts.family
+                    onActivated: (i) => bar.textStyle(JSON.stringify({ family: i === 0 ? "" : bar.fonts[i - 1] }))
+                }
+                NumberBox {
+                    objectName: "textSize"
+                    label: "Size"
+                    unit: ""
+                    minimum: 1; maximum: 1000
+                    value: bar.ts.size === undefined ? 24 : bar.ts.size
+                    onCommitted: (v) => bar.textStyle(JSON.stringify({ size: v }))
+                }
+                Button {
+                    objectName: "textBold"
+                    text: "B"; font.bold: true; checkable: true; focusPolicy: Qt.NoFocus
+                    width: 32; height: 28; padding: 0
+                    checked: bar.ts.weight !== undefined && bar.ts.weight >= 600
+                    onClicked: bar.textStyle(JSON.stringify({ weight: checked ? 700 : 400 }))
+                    ToolTip.visible: hovered; ToolTip.delay: 400; ToolTip.text: "Bold"
+                }
+                Button {
+                    objectName: "textItalic"
+                    text: "I"; font.italic: true; checkable: true; focusPolicy: Qt.NoFocus
+                    width: 32; height: 28; padding: 0
+                    checked: bar.ts.italic === true
+                    onClicked: bar.textStyle(JSON.stringify({ italic: checked }))
+                    ToolTip.visible: hovered; ToolTip.delay: 400; ToolTip.text: "Italic"
+                }
+                Row {
+                    spacing: 2
+                    Repeater {
+                        model: [
+                            { a: "start", tip: "Align left" },
+                            { a: "center", tip: "Centre" },
+                            { a: "end", tip: "Align right" },
+                            { a: "justify", tip: "Justify" }
+                        ]
+                        delegate: AlignButton {
+                            required property var modelData
+                            objectName: "textAlign" + modelData.a
+                            mode: modelData.a
+                            tip: modelData.tip
+                            checked: bar.ts.align === modelData.a
+                            onClicked: bar.textStyle(JSON.stringify({ align: modelData.a }))
+                        }
+                    }
+                }
+                NumberBox {
+                    objectName: "textLineHeight"
+                    label: "Line"
+                    unit: "%"
+                    minimum: 50; maximum: 500
+                    value: Math.round((bar.ts.lineHeight === undefined ? 1.2 : bar.ts.lineHeight) * 100)
+                    onCommitted: (v) => bar.textStyle(JSON.stringify({ lineHeight: v / 100 }))
+                }
+            }
+
+            // ---- Node options ----
+            Row {
+                id: nodeGroup
+                objectName: "nodeGroup"
+                visible: bar.nodeActive
+                spacing: 6
+                Button {
+                    objectName: "nodeSmooth"
+                    height: 28; padding: 8
+                    text: bar.backend.nodeSmooth ? "Make corner" : "Make smooth"
+                    enabled: bar.backend.nodeSelected
+                    focusPolicy: Qt.NoFocus
+                    onClicked: bar.backend.nodeToggleSmooth()
+                    ToolTip.visible: hovered; ToolTip.delay: 400
+                    ToolTip.text: "Switch the selected node between smooth and corner (C)"
+                }
+                Button {
+                    objectName: "nodeBreak"
+                    height: 28; padding: 8
+                    text: "Break"
+                    enabled: bar.backend.nodeSelected
+                    focusPolicy: Qt.NoFocus
+                    onClicked: bar.pathCommand("break")
+                    ToolTip.visible: hovered; ToolTip.delay: 400
+                    ToolTip.text: "Break the path at the selected node (Ctrl+Shift+K)"
+                }
+                Label {
+                    visible: !bar.backend.nodeSelected
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: "#808080"
+                    text: "Click a node. Double-click a line to add one."
                 }
             }
 

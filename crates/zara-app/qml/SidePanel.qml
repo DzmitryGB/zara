@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 
 // The right-hand panel: collapsible sections, and the whole panel folds to a thin strip. Fill, stroke,
-// size and transparency live in the options bar; this holds the tool options and path operations.
+// size and transparency live in the options bar; this holds the path operations and layers.
 Rectangle {
     id: panel
     required property var backend
@@ -10,16 +10,6 @@ Rectangle {
     // Path operations are run by the window (they share actions with the menu).
     signal pathOp(int op)
     signal pathCommand(string name)
-    // Change some fields of the text style; the argument is a JSON object of just those.
-    signal textStyle(string json)
-    // Show the rectangle section (the rectangle tool is active or a rectangle is selected).
-    property bool rectActive: false
-    // Show the text section (the text tool is active or text is being edited).
-    property bool textActive: false
-    property var fonts: []
-    readonly property var ts: backend.textStyle === "" ? ({}) : JSON.parse(backend.textStyle)
-    // The installed fonts are listed the first time the text section is needed.
-    onTextActiveChanged: if (textActive && fonts.length === 0) fonts = JSON.parse(backend.fontFamilies())
     property string pathStatus: ""
 
     width: expanded ? 248 : 26
@@ -49,113 +39,6 @@ Rectangle {
             id: column
             width: parent.width
             spacing: 6
-
-            Section {
-                id: rectSection
-                title: "Rectangle"
-                width: column.width
-                visible: panel.rectActive
-                height: visible ? implicitHeight : 0
-
-                Row {
-                    spacing: 8
-                    Label { text: "Corner radius"; anchors.verticalCenter: parent.verticalCenter }
-                    SpinBox {
-                        from: 0; to: 5000; stepSize: 1
-                        editable: true
-                        focusPolicy: Qt.ClickFocus
-                        value: Math.round(panel.backend.cornerRadius)
-                        onValueModified: panel.backend.applyCornerRadius(value)
-                    }
-                }
-                Label {
-                    width: parent.width
-                    wrapMode: Text.WordWrap
-                    color: "#808080"
-                    text: panel.backend.rectSelected
-                          ? "Applies to the selected rectangles and to ones you draw next."
-                          : "Applies to rectangles you draw next. Too large a radius is capped at half the shorter side."
-                }
-            }
-
-            Section {
-                id: textSection
-                title: "Text"
-                width: column.width
-                visible: panel.textActive
-                height: visible ? implicitHeight : 0
-
-                ComboBox {
-                    id: familyBox
-                    width: parent.width
-                    focusPolicy: Qt.NoFocus
-                    model: ["Default sans-serif"].concat(panel.fonts)
-                    displayText: panel.ts.family === undefined || panel.ts.family === "" ? "Default sans-serif" : panel.ts.family
-                    onActivated: (i) => panel.textStyle(JSON.stringify({ family: i === 0 ? "" : panel.fonts[i - 1] }))
-                }
-                Row {
-                    spacing: 8
-                    Label { text: "Size"; anchors.verticalCenter: parent.verticalCenter }
-                    SpinBox {
-                        from: 1; to: 1000; stepSize: 1
-                        editable: true
-                        focusPolicy: Qt.ClickFocus
-                        value: Math.round(panel.ts.size === undefined ? 24 : panel.ts.size)
-                        onValueModified: panel.textStyle(JSON.stringify({ size: value }))
-                    }
-                }
-                Row {
-                    spacing: 6
-                    Button {
-                        text: "B"; font.bold: true; checkable: true; focusPolicy: Qt.NoFocus; width: 34
-                        checked: panel.ts.weight !== undefined && panel.ts.weight >= 600
-                        onClicked: panel.textStyle(JSON.stringify({ weight: checked ? 700 : 400 }))
-                        ToolTip.visible: hovered; ToolTip.text: "Bold"
-                    }
-                    Button {
-                        text: "I"; font.italic: true; checkable: true; focusPolicy: Qt.NoFocus; width: 34
-                        checked: panel.ts.italic === true
-                        onClicked: panel.textStyle(JSON.stringify({ italic: checked }))
-                        ToolTip.visible: hovered; ToolTip.text: "Italic"
-                    }
-                    Item { width: 8; height: 1 }
-                    Repeater {
-                        model: [
-                            { a: "start", t: "⯇", tip: "Align left" },
-                            { a: "center", t: "≡", tip: "Centre" },
-                            { a: "end", t: "⯈", tip: "Align right" },
-                            { a: "justify", t: "☰", tip: "Justify" }
-                        ]
-                        delegate: Button {
-                            required property var modelData
-                            text: modelData.t; width: 34; focusPolicy: Qt.NoFocus
-                            checkable: true
-                            checked: panel.ts.align === modelData.a
-                            onClicked: panel.textStyle(JSON.stringify({ align: modelData.a }))
-                            ToolTip.visible: hovered; ToolTip.text: modelData.tip
-                        }
-                    }
-                }
-                Row {
-                    spacing: 8
-                    Label { text: "Line height"; anchors.verticalCenter: parent.verticalCenter }
-                    SpinBox {
-                        from: 50; to: 500; stepSize: 5
-                        editable: true
-                        focusPolicy: Qt.ClickFocus
-                        value: Math.round((panel.ts.lineHeight === undefined ? 1.2 : panel.ts.lineHeight) * 100)
-                        textFromValue: (v) => v + "%"
-                        valueFromText: (t) => parseInt(t)
-                        onValueModified: panel.textStyle(JSON.stringify({ lineHeight: value / 100 }))
-                    }
-                }
-                Label {
-                    width: parent.width
-                    wrapMode: Text.WordWrap
-                    color: "#808080"
-                    text: "Click to type; drag for a box that wraps. Colour is the fill above."
-                }
-            }
 
             Section {
                 id: pathOps
@@ -192,28 +75,18 @@ Rectangle {
                             { name: "Ungroup", cmd: "ungroup", tip: "Dissolve the selected groups (Ctrl+Shift+G)" },
                             { name: "To path", cmd: "toPath", tip: "Turn rectangles and ellipses into editable paths" },
                             { name: "Reverse", cmd: "reverse", tip: "Reverse the direction of the selected paths" },
-                            { name: "Join", cmd: "join", tip: "Join open paths end to end (one path closes itself)" },
-                            { name: "Break", cmd: "break", tip: "Break the path at the selected anchor (node tool)" }
+                            { name: "Join", cmd: "join", tip: "Join open paths end to end (one path closes itself)" }
                         ]
                         delegate: Button {
                             required property var modelData
                             width: (pathOps.width - 20 - 6) / 2
                             text: modelData.name
-                            enabled: modelData.cmd === "break" ? panel.backend.nodeSelected : panel.backend.selectionCount > 0
+                            enabled: panel.backend.selectionCount > 0
                             onClicked: panel.pathCommand(modelData.cmd)
                             ToolTip.visible: hovered
                             ToolTip.text: modelData.tip
                         }
                     }
-                }
-                Button {
-                    // The selected node: smooth (handle lines on both sides, kept in line) or a corner.
-                    width: parent.width
-                    text: panel.backend.nodeSmooth ? "Make node a corner (C)" : "Make node smooth (C)"
-                    enabled: panel.backend.nodeSelected
-                    onClicked: panel.backend.nodeToggleSmooth()
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Switch the selected node between smooth and corner"
                 }
                 Label {
                     width: parent.width
