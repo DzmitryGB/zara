@@ -429,6 +429,16 @@ ApplicationWindow {
         }
         pathOpStatus = r === 0 ? "" : r === 1 ? why[name] : "That could not be done."
     }
+    // Stacking order: 0 front, 1 forward one step, 2 backward one step, 3 back.
+    function arrangeCmd(how) {
+        var r = backend.arrange(how)
+        pathOpStatus = r === 0 ? "" : r === 1 ? "Already there." : "That could not be done."
+    }
+    readonly property bool canArrange: backend.selectionCount > 0 && !backend.textEditing && root.activeTool !== 6
+    Action { id: actFront; text: "Bring to &Front"; shortcut: "Ctrl+F"; enabled: root.canArrange; onTriggered: root.arrangeCmd(0) }
+    Action { id: actForward; text: "Bring F&orward"; shortcut: "Ctrl+Shift+F"; enabled: root.canArrange; onTriggered: root.arrangeCmd(1) }
+    Action { id: actBackward; text: "Send Back&ward"; shortcut: "Ctrl+Shift+B"; enabled: root.canArrange; onTriggered: root.arrangeCmd(2) }
+    Action { id: actBack; text: "Send to &Back"; shortcut: "Ctrl+B"; enabled: root.canArrange; onTriggered: root.arrangeCmd(3) }
     Action { id: actReverse; text: "&Reverse Direction"; enabled: backend.selectionCount > 0; onTriggered: root.pathCmd("reverse") }
     Action { id: actToPath; text: "Convert to &Path"; shortcut: "Ctrl+Shift+C"; enabled: backend.selectionCount > 0; onTriggered: root.pathCmd("toPath") }
     Action { id: actJoin; text: "&Join Paths"; shortcut: "Ctrl+J"; enabled: backend.selectionCount > 0; onTriggered: root.pathCmd("join") }
@@ -492,6 +502,11 @@ ApplicationWindow {
             MenuItem { action: actSubtract }
             MenuItem { action: actIntersect }
             MenuItem { action: actExclude }
+            MenuSeparator {}
+            MenuItem { action: actFront }
+            MenuItem { action: actForward }
+            MenuItem { action: actBackward }
+            MenuItem { action: actBack }
             MenuSeparator {}
             MenuItem { action: actToPath }
             MenuItem { action: actReverse }
@@ -2042,6 +2057,54 @@ ApplicationWindow {
         }
 
         // Rounded rectangles drawn with real mouse events, then, with the rectangle tool still active,
+        // Stacking order with real key presses. Three overlapping rectangles (red, green, blue, drawn
+        // in that order, each pair overlapping where the third does not reach, so every stacking
+        // order paints different pixels); then Ctrl+B / Ctrl+F / Ctrl+Shift+B / Ctrl+Shift+F on the blue one. The frames
+        // saved after each press must show the change, and going forward again must give back the same
+        // pixels as the start.
+        function arrangeScript() {
+            if (!idle()) return
+            var tl = canvas.width, th = canvas.height
+            function log(what) {
+                console.log("arrangecheck " + what + ": objects=" + backend.objectCount + " selected=" + backend.selectionCount
+                            + " status='" + root.pathOpStatus + "'")
+            }
+            function drag(x0, y0, x1, y1) {
+                tc.mousePress(tool, x0, y0, Qt.LeftButton, Qt.NoModifier)
+                for (var i = 1; i <= 10; i++)
+                    tc.mouseMove(tool, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10, 0, Qt.LeftButton)
+                tc.mouseRelease(tool, x1, y1, Qt.LeftButton, Qt.NoModifier)
+            }
+            function key(k, mods) { tc.keyClick(k, mods) }
+            var C = Qt.ControlModifier, CS = Qt.ControlModifier | Qt.ShiftModifier
+            // [what to do, name of the frame saved afterwards]
+            var steps = [
+                function() { tc = Qt.createQmlObject('import QtQuick; import QtTest; TestCase { when: false }', root, "tc")
+                             backend.newDocument(); root.activeTool = 0 },
+                function() { drag(tl * 0.20, th * 0.20, tl * 0.50, th * 0.50); backend.setFill("#e53935", true) },
+                function() { drag(tl * 0.40, th * 0.20, tl * 0.70, th * 0.50); backend.setFill("#43a047", true) },
+                function() { drag(tl * 0.30, th * 0.40, tl * 0.60, th * 0.70); backend.setFill("#1e88e5", true)
+                             root.activeTool = -1; log("three drawn, blue selected on top") },
+                function() { key(Qt.Key_B, C);  log("Ctrl+B (blue to the back)") },
+                function() { key(Qt.Key_F, C);  log("Ctrl+F (blue to the front)") },
+                function() { key(Qt.Key_B, CS); log("Ctrl+Shift+B (blue one step down)") },
+                function() { key(Qt.Key_F, CS); log("Ctrl+Shift+F (blue one step up)") },
+                function() { key(Qt.Key_F, C);  log("Ctrl+F again (already in front: nothing to do)") },
+                function() { backend.undo(); log("undo (blue back one step down)") },
+                function() { backend.undo(); log("undo (blue at the front again before that)") },
+            ]
+            if (stage % 2 === 0) {
+                var i = stage / 2
+                if (i >= steps.length) { Qt.quit(); return }
+                steps[i]()
+                stage++
+            } else {
+                var n = (stage - 1) / 2
+                stage++
+                if (n === steps.length - 1) root.closeConfirmed = true   // the document is modified; quit without asking
+                save("s" + n, null, n < steps.length - 1)
+            }
+        }
         // a corner handle dragged to scale what was drawn (it must not draw a second rectangle).
         property var tc: null
         function cornersScript() {
@@ -2432,6 +2495,7 @@ ApplicationWindow {
             if (kind === "node") { nodeScript(); return }
             if (kind === "text") { textScript(); return }
             if (kind === "corners") { cornersScript(); return }
+            if (kind === "arrange") { arrangeScript(); return }
             if (kind === "bool") { boolScript(); return }
             if (kind === "paths") { pathsScript(); return }
             if (kind === "svg") { svgScript(); return }

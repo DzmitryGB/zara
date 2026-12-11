@@ -316,6 +316,12 @@ pub mod qobject {
         #[cxx_name = "booleanOp"]
         fn boolean_op(self: Pin<&mut Backend>, op: i32) -> i32;
 
+        /// Restack the selection: 0 to front, 1 forward one step, 2 backward one step, 3 to back.
+        /// Returns 0 on success, 1 if it is already there (or nothing arrangeable is selected),
+        /// 3 for anything else.
+        #[qinvokable]
+        fn arrange(self: Pin<&mut Backend>, how: i32) -> i32;
+
         /// Reverse the direction of the selected paths. Returns 0 on success, 1 if no path
         /// is selected, 3 for anything else.
         #[qinvokable]
@@ -2139,6 +2145,13 @@ impl qobject::Backend {
         };
         self.sync();
         status
+    }
+
+    pub fn arrange(self: Pin<&mut Self>, how: i32) -> i32 {
+        let Some(how) = zara_doc::arrange::Arrange::from_index(how) else {
+            return 3;
+        };
+        self.rewrite_selection(|ed, ids| ed.arrange(ids, how).map(|d| (d, None)))
     }
 
     pub fn reverse_paths(self: Pin<&mut Self>) -> i32 {

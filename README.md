@@ -92,6 +92,7 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0â
 - [x] Rectangle, ellipse and line tools
 - [x] Snapping to grid and object bounds
 - [x] Keyboard shortcuts and a hand/zoom tool
+- [x] Stacking order: bring to front / send to back (Ctrl+F, Ctrl+B), one step forward / backward with Shift
 
 **Accept when:** a simple diagram can be drawn and arranged end to end, and dragging 1,000 selected objects holds 60 fps.
 
