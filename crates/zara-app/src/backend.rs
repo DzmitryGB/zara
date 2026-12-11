@@ -316,6 +316,20 @@ pub mod qobject {
         #[cxx_name = "booleanOp"]
         fn boolean_op(self: Pin<&mut Backend>, op: i32) -> i32;
 
+        /// Group the selected objects (a new group takes the topmost one's place, nothing
+        /// moves on the page) and select the group. Returns 0 on success, 1 if there is
+        /// nothing to group (fewer than two objects, or they already are one group's contents),
+        /// 3 for anything else.
+        #[qinvokable]
+        #[cxx_name = "groupSelection"]
+        fn group_selection(self: Pin<&mut Backend>) -> i32;
+
+        /// Dissolve the selected groups, selecting their members. Groups with a clipping
+        /// outline are left alone. Returns 0 on success, 1 if there is no group to dissolve.
+        #[qinvokable]
+        #[cxx_name = "ungroupSelection"]
+        fn ungroup_selection(self: Pin<&mut Backend>) -> i32;
+
         /// Restack the selection: 0 to front, 1 forward one step, 2 backward one step, 3 to back.
         /// Returns 0 on success, 1 if it is already there (or nothing arrangeable is selected),
         /// 3 for anything else.
@@ -2205,6 +2219,25 @@ impl qobject::Backend {
             }
         };
         self.sync();
+        status
+    }
+
+    pub fn group_selection(self: Pin<&mut Self>) -> i32 {
+        self.rewrite_selection(|ed, ids| ed.group(ids).map(|(g, d)| (d, Some(g))))
+    }
+
+    pub fn ungroup_selection(mut self: Pin<&mut Self>) -> i32 {
+        let mut freed = Vec::new();
+        let status = self.as_mut().rewrite_selection(|ed, ids| {
+            ed.ungroup(ids).map(|(sel, d)| {
+                freed = sel;
+                (d, None)
+            })
+        });
+        if status == 0 {
+            self.as_mut().rust_mut().get_mut().selection.set(&freed);
+            self.sync();
+        }
         status
     }
 

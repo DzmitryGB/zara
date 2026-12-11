@@ -277,6 +277,8 @@ Rectangle {
                     spacing: 6
                     Repeater {
                         model: [
+                            { name: "Group", cmd: "group", tip: "Group the selected objects (Ctrl+G)" },
+                            { name: "Ungroup", cmd: "ungroup", tip: "Dissolve the selected groups (Ctrl+Shift+G)" },
                             { name: "To path", cmd: "toPath", tip: "Turn rectangles and ellipses into editable paths" },
                             { name: "Reverse", cmd: "reverse", tip: "Reverse the direction of the selected paths" },
                             { name: "Join", cmd: "join", tip: "Join open paths end to end (one path closes itself)" },

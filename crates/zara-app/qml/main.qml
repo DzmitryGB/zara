@@ -421,17 +421,24 @@ ApplicationWindow {
         var r = name === "reverse" ? backend.reversePaths()
               : name === "toPath" ? backend.objectsToPaths()
               : name === "join" ? backend.joinPaths()
+              : name === "group" ? backend.groupSelection()
+              : name === "ungroup" ? backend.ungroupSelection()
               : backend.breakAtNode()
         var why = {
             reverse: "Select a path to reverse.",
             toPath: "Nothing to convert: the selection is already paths. Only rectangles, ellipses and text turn into paths (a rectangle from an import, a paste or a boolean operation already is one).",
             join: "Select open paths with at least three points in total (one path closes itself).",
+            group: "Select two or more objects that are not already the whole contents of one group.",
+            ungroup: "Select a group to ungroup (a group with a clipping outline is kept as it is).",
             "break": "Select an anchor in the middle of an open path, or any anchor of a closed one."
         }
         pathOpStatus = r === 0 ? "" : r === 1 ? why[name] : "That could not be done."
         // A converted shape is now a path: switch to the Node tool so its nodes can be edited at once.
         if (name === "toPath" && r === 0) activeTool = 6
     }
+    // Grouping. Ctrl+G groups the selection (one group per set of objects), Ctrl+Shift+G ungroups.
+    Action { id: actGroup; text: "&Group"; shortcut: "Ctrl+G"; enabled: root.canArrange; onTriggered: root.pathCmd("group") }
+    Action { id: actUngroup; text: "&Ungroup"; shortcut: "Ctrl+Shift+G"; enabled: root.canArrange; onTriggered: root.pathCmd("ungroup") }
     // Stacking order: 0 front, 1 forward one step, 2 backward one step, 3 back.
     function arrangeCmd(how) {
         var r = backend.arrange(how)
@@ -505,6 +512,9 @@ ApplicationWindow {
             MenuItem { action: actSubtract }
             MenuItem { action: actIntersect }
             MenuItem { action: actExclude }
+            MenuSeparator {}
+            MenuItem { action: actGroup }
+            MenuItem { action: actUngroup }
             MenuSeparator {}
             MenuItem { action: actFront }
             MenuItem { action: actForward }
@@ -2236,6 +2246,56 @@ ApplicationWindow {
                 if (stage / 2 - 1 === 2 || stage / 2 - 1 === 3) save("n" + (stage / 2 - 1), null, true)
             }
         }
+        // Grouping with real key presses and mouse. Three overlapping rectangles; select all and press
+        // Ctrl+G (one group, selected), Ctrl+G again (refused: it already is one group), Ctrl+Shift+G
+        // (three objects again), Ctrl+G (a group again). With the group in place, a click on one member
+        // must select the whole group (same size as all three together) and a drag moves all of it.
+        function groupScript() {
+            if (!idle()) return
+            var tl = canvas.width, th = canvas.height
+            function log(what) {
+                console.log("groupcheck " + what + ": objects=" + backend.objectCount + " selected=" + backend.selectionCount
+                            + " selW=" + backend.selW.toFixed(1) + " selX=" + backend.selX.toFixed(1)
+                            + " status='" + root.pathOpStatus.substring(0, 40) + "' modified=" + backend.modified)
+            }
+            function drag(x0, y0, x1, y1) {
+                tc.mousePress(tool, x0, y0, Qt.LeftButton, Qt.NoModifier)
+                for (var i = 1; i <= 10; i++)
+                    tc.mouseMove(tool, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10, 0, Qt.LeftButton)
+                tc.mouseRelease(tool, x1, y1, Qt.LeftButton, Qt.NoModifier)
+            }
+            function key(k, mods) { tc.keyClick(k, mods) }
+            var C = Qt.ControlModifier, CS = Qt.ControlModifier | Qt.ShiftModifier
+            var steps = [
+                function() { tc = Qt.createQmlObject('import QtQuick; import QtTest; TestCase { when: false }', root, "tc")
+                             backend.newDocument(); root.activeTool = 0 },
+                function() { drag(tl * 0.20, th * 0.20, tl * 0.40, th * 0.40); backend.setFill("#e53935", true) },
+                function() { drag(tl * 0.35, th * 0.30, tl * 0.55, th * 0.50); backend.setFill("#43a047", true) },
+                function() { drag(tl * 0.50, th * 0.40, tl * 0.70, th * 0.60); backend.setFill("#1e88e5", true)
+                             root.activeTool = -1; backend.selectAll(); log("three rectangles, all selected") },
+                function() { key(Qt.Key_G, C);  log("Ctrl+G (expect 1 selected: the group, spanning all three)") },
+                function() { key(Qt.Key_G, C);  log("Ctrl+G again (expect refused: still 1, message says it is one group's contents)") },
+                function() { key(Qt.Key_G, CS); log("Ctrl+Shift+G (expect 3 selected, the same total width as before, no message)") },
+                function() { key(Qt.Key_G, CS); log("Ctrl+Shift+G with nothing to ungroup (expect 3, message)") },
+                function() { key(Qt.Key_G, C);  log("Ctrl+G (expect a group again: 1 selected)") },
+                function() { backend.clearSelection()
+                             tc.mouseClick(tool, tl * 0.25, th * 0.25, Qt.LeftButton, Qt.NoModifier)
+                             log("click on the first rectangle only (expect the whole group: 1 selected, full width)") },
+                function() { var x0 = backend.selX
+                             drag(tl * 0.25, th * 0.25, tl * 0.25 + 60, th * 0.25 + 40)
+                             console.log("groupcheck dragged the group 60 px right: selX moved " + ((backend.selX - x0) * canvas.scale).toFixed(1)
+                                         + " px (expect 60.0), selected=" + backend.selectionCount) },
+                function() { backend.undo(); backend.undo(); backend.undo(); log("undo drag, group, ungroup... (3 undos)") },
+            ]
+            if (stage % 2 === 0) {
+                var i = stage / 2
+                if (i >= steps.length) { root.closeConfirmed = true; Qt.quit(); return }
+                steps[i]()
+                stage++
+            } else {
+                stage++
+            }
+        }
         // Stacking order with real key presses. Three overlapping rectangles (red, green, blue, drawn
         // in that order, each pair overlapping where the third does not reach, so every stacking
         // order paints different pixels); then Ctrl+B / Ctrl+F / Ctrl+Shift+B / Ctrl+Shift+F on the blue one. The frames
@@ -2678,6 +2738,7 @@ ApplicationWindow {
             if (kind === "arrange") { arrangeScript(); return }
             if (kind === "topath") { topathScript(); return }
             if (kind === "nodeadd") { nodeaddScript(); return }
+            if (kind === "group") { groupScript(); return }
             if (kind === "bool") { boolScript(); return }
             if (kind === "paths") { pathsScript(); return }
             if (kind === "svg") { svgScript(); return }
