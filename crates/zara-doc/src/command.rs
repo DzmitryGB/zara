@@ -71,7 +71,7 @@ fn union(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
 }
 
 impl Document {
-    fn preorder(&self, id: ObjId) -> Vec<Node> {
+    pub(crate) fn preorder(&self, id: ObjId) -> Vec<Node> {
         let mut out = Vec::new();
         let mut stack = vec![id];
         while let Some(cur) = stack.pop() {

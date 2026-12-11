@@ -2,6 +2,7 @@
 //! command-based undo/redo, R-tree hit testing and the native file format.
 
 pub mod boolean;
+mod clip;
 mod command;
 mod doc;
 mod file;
@@ -19,6 +20,7 @@ pub mod snap;
 pub mod svg;
 pub mod tools;
 
+pub use clip::{Clip, ClipError, CLIP_MIME, CLIP_VERSION};
 pub use command::{Command, Editor, SubTree};
 pub use doc::{DocError, Document};
 pub use file::{FileError, FORMAT_VERSION};
