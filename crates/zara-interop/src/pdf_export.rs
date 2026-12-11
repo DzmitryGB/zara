@@ -6,6 +6,7 @@
 //! 96-px square is exactly 1 inch. Text is already outlines, so no fonts are embedded.
 
 use std::fmt;
+use std::sync::Arc;
 
 use krilla::color::rgb;
 use krilla::geom::{PathBuilder, Transform};
@@ -116,11 +117,43 @@ pub fn export_pdf(doc: &Doc, opts: &PdfOptions) -> Result<Vec<u8>, PdfError> {
         // Document units -> points, with the area's corner (less the margin) at the page origin.
         let base =
             Affine::scale(PT_PER_UNIT) * Affine::translate((margin - area.x0, margin - area.y0));
+        // Clips stay open across consecutive objects that share them (one clipped group).
+        let mut open: Option<Arc<Vec<BezPath>>> = None;
+        let mut depth = 0;
+        let mut visible = true;
         for obj in scene.objects.iter() {
             if scene.hidden.contains(&obj.id) {
                 continue;
             }
-            draw_object(&mut surface, obj, base);
+            let same = match (&open, &obj.clips) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            };
+            if !same {
+                for _ in 0..depth {
+                    surface.pop();
+                }
+                depth = 0;
+                visible = true;
+                open = obj.clips.clone();
+                for clip in obj.clips.iter().flat_map(|c| c.iter()) {
+                    match path(&(base * clip.clone())) {
+                        Some(p) => {
+                            surface.push_clip_path(&p, &FillRule::NonZero);
+                            depth += 1;
+                        }
+                        // A clip with no area lets nothing through.
+                        None => visible = false,
+                    }
+                }
+            }
+            if visible {
+                draw_object(&mut surface, obj, base);
+            }
+        }
+        for _ in 0..depth {
+            surface.pop();
         }
         surface.finish();
     }

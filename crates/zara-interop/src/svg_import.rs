@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 
 use usvg::tiny_skia_path::PathSegment;
 use usvg::{Node as UNode, Paint as UPaint};
+use zara_doc::boolean::{combine, BoolOp};
 use zara_doc::fillrule::even_odd_to_non_zero;
 use zara_doc::kurbo::{Affine, BezPath, Point, Rect};
 use zara_doc::{
@@ -223,9 +224,6 @@ impl Builder {
         for child in g.children() {
             match child {
                 UNode::Group(sub) => {
-                    if sub.clip_path().is_some() {
-                        self.note("clip path ignored");
-                    }
                     if sub.mask().is_some() {
                         self.note("mask ignored");
                     }
@@ -241,7 +239,29 @@ impl Builder {
                     }
                     let t = affine(sub.transform());
                     let named = !sub.id().is_empty();
-                    if t == Affine::IDENTITY && !named {
+                    if let Some(cp) = sub.clip_path() {
+                        // One group per clip outline, outermost first: the first carries the
+                        // group's transform and name, the clips live in the space after it.
+                        let outlines = self.clip_outlines(cp);
+                        if outlines.iter().any(|o| o.elements().is_empty()) {
+                            continue; // a clip with no area lets nothing through
+                        }
+                        let mut at = parent;
+                        for (i, outline) in outlines.into_iter().enumerate() {
+                            let id = ed.doc.alloc_id();
+                            let mut n =
+                                Node::new(id, Kind::Group { children: vec![] }).with_clip(outline);
+                            if i == 0 {
+                                n.transform = t;
+                                if named {
+                                    n.name = Some(sub.id().to_string());
+                                }
+                            }
+                            at = self.push(at, n);
+                            self.groups += 1;
+                        }
+                        self.visit(ed, sub, at, o);
+                    } else if t == Affine::IDENTITY && !named {
                         // Nothing to preserve: flatten into the parent.
                         self.visit(ed, sub, parent, o);
                     } else {
@@ -259,6 +279,52 @@ impl Builder {
                 UNode::Path(p) => self.path(ed, p, parent, opacity),
                 UNode::Image(_) => self.note("image skipped"),
                 UNode::Text(t) => self.visit(ed, t.flattened(), parent, opacity),
+            }
+        }
+    }
+
+    /// The outlines a clip path limits its element to, in the element's own space: the clip's
+    /// shapes united into one outline, then the outline of the clip path that clips this one,
+    /// and so on (the element must be inside all of them).
+    fn clip_outlines(&mut self, cp: &usvg::ClipPath) -> Vec<BezPath> {
+        let mut out = Vec::new();
+        let mut cur = Some(cp);
+        while let Some(c) = cur {
+            let mut shapes = Vec::new();
+            self.clip_shapes(
+                c.root(),
+                affine(c.transform()) * affine(c.root().transform()),
+                &mut shapes,
+            );
+            out.push(match shapes.len() {
+                0 | 1 => shapes.pop().unwrap_or_default(),
+                _ => combine(&shapes, BoolOp::Union, 0.05),
+            });
+            cur = c.clip_path();
+        }
+        out
+    }
+
+    fn clip_shapes(&mut self, g: &usvg::Group, t: Affine, out: &mut Vec<BezPath>) {
+        for child in g.children() {
+            match child {
+                UNode::Group(sub) => self.clip_shapes(sub, t * affine(sub.transform()), out),
+                UNode::Text(text) => {
+                    let flat = text.flattened();
+                    self.clip_shapes(flat, t * affine(flat.transform()), out);
+                }
+                UNode::Path(p) if p.is_visible() => {
+                    let mut path = t * bez(p.data());
+                    if p.fill()
+                        .is_some_and(|f| f.rule() == usvg::FillRule::EvenOdd)
+                    {
+                        path = even_odd_to_non_zero(&path).path;
+                    }
+                    if !path.elements().is_empty() {
+                        out.push(path);
+                    }
+                }
+                _ => {}
             }
         }
     }

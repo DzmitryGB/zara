@@ -20,6 +20,9 @@ in a **single undo step**.
   every curve stays exact; only when contours cross is the outline resolved to polygons and
   refitted (and the report says so).
 - `paint-order: stroke` (the shape is split into a stroke underneath and a fill on top).
+- Clip paths (also nested ones, several shapes in one clip, bounding-box units, even-odd
+  clip rules), as group clips that stay editable data and are exported again as SVG clip paths
+  and PDF clips; a clip with no area hides its content, as in a browser.
 - Groups with transforms and nesting, element ids as names, `display:none` / `visibility:hidden`
   (skipped), group opacity (see below).
 - Text, as **outlines** using installed fonts (generic families such as `sans-serif` are mapped
@@ -29,7 +32,6 @@ in a **single undo step**.
 
 | Feature | What happens |
 | --- | --- |
-| Clip paths | ignored |
 | Masks | ignored |
 | Filters (blur, shadows, ...) | ignored |
 | Blend modes | ignored |
@@ -48,9 +50,9 @@ in a **single undo step**.
   anti-aliasing at edges).
 - `tests/corpus.rs`: imports real SVG files and compares each with resvg. By default it samples
   `/usr/share/icons`; set `ZARA_SVG_CORPUS` (directories separated by `:`) and `ZARA_SVG_MAX`
-  (`0` = every file). On the 982 icons of a GNOME system: 951 match (96.8%), 0 fail to import,
-  and each of the 29 that differ uses a feature from the table above (nearly all clip paths or
-  masks). No difference is unexplained.
+  (`0` = every file). On the 982 icons of a GNOME system: 961 match (97.9%), 0 fail to import,
+  and each of the 19 that differ uses a feature from the table above (nearly all masks, plus
+  content outside the canvas). No difference is unexplained.
 
 ## PNG export
 

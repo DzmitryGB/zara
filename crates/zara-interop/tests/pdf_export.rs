@@ -255,3 +255,48 @@ fn a_large_document_exports_quickly() {
     println!("20k shapes: {:?}, {} KB", t.elapsed(), pdf.len() / 1024);
     assert!(t.elapsed().as_secs_f64() < 5.0);
 }
+
+const CLIPPED: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160">
+  <defs>
+    <clipPath id="a"><circle cx="70" cy="80" r="55"/></clipPath>
+    <clipPath id="b"><rect x="60" y="20" width="150" height="70" rx="12"/></clipPath>
+  </defs>
+  <rect width="240" height="160" fill="#eef"/>
+  <g clip-path="url(#a)">
+    <rect width="240" height="160" fill="#c33"/>
+    <circle cx="100" cy="60" r="40" fill="#fc0" stroke="#222" stroke-width="6"/>
+  </g>
+  <g clip-path="url(#b)" transform="translate(0 50)"><rect width="240" height="160" fill="#39c" fill-opacity="0.8"/></g>
+  <rect x="200" y="130" width="30" height="20" fill="#000"/>
+</svg>"##;
+
+#[test]
+fn clipped_groups_are_clipped_in_the_pdf() {
+    let pdf = export(CLIPPED, &PdfOptions::default());
+    let Some((w, h, ours)) = rasterize(&pdf, 96, "clipped") else {
+        return;
+    };
+    assert_eq!((w, h), (240, 160));
+    let theirs = render_svg(CLIPPED.as_bytes(), w, h, 1.0).unwrap();
+    let d = diff(&ours, &theirs, 64);
+    println!("clipped pdf: {} of {} drawn pixels differ", d.differ, d.ink);
+    assert!(
+        d.differ * 100 <= d.ink * 2,
+        "{} of {} differ",
+        d.differ,
+        d.ink
+    );
+}
+
+#[test]
+fn clipped_groups_are_clipped_in_the_svg_export_too() {
+    let imp = import(CLIPPED).unwrap();
+    let svg = zara_doc::svg::to_svg(&imp.ed.doc);
+    assert!(svg.contains("<clipPath") && svg.contains("clip-path=\"url(#"));
+    // The export's canvas is the visible content, which here is the whole 240 x 160 page.
+    let ours = render_svg(svg.as_bytes(), 240, 160, 1.0).expect("the exported SVG is valid");
+    let theirs = render_svg(CLIPPED.as_bytes(), 240, 160, 1.0).unwrap();
+    let d = diff(&ours, &theirs, 32);
+    println!("clipped svg round trip: {} of {} differ", d.differ, d.ink);
+    assert!(d.differ * 200 <= d.ink, "{} of {} differ", d.differ, d.ink);
+}

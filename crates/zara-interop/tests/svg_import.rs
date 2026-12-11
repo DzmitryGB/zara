@@ -243,7 +243,6 @@ fn what_cannot_be_imported_is_reported_not_dropped_silently() {
     .unwrap();
     let notes = imp.import.report.notes.join(" | ");
     for want in [
-        "clip path",
         "mask",
         "filter",
         "pattern",
@@ -253,6 +252,10 @@ fn what_cannot_be_imported_is_reported_not_dropped_silently() {
     ] {
         assert!(notes.contains(want), "no note about {want:?}: {notes}");
     }
+    assert!(
+        !notes.contains("clip path"),
+        "clip paths are imported now: {notes}"
+    );
     // The drawing is still there.
     assert!(shapes_in(&imp) >= 5);
 }
@@ -410,4 +413,115 @@ fn content_beyond_the_canvas_is_reported() {
         "{:?}",
         spill.import.report.notes
     );
+}
+
+#[test]
+fn clip_paths_are_imported_and_match_resvg() {
+    for (what, svg) in [
+        (
+            "a circle clip",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">
+              <defs><clipPath id="c"><circle cx="60" cy="60" r="40"/></clipPath></defs>
+              <rect width="120" height="120" fill="#eee"/>
+              <rect width="120" height="120" fill="#c33" clip-path="url(#c)"/>
+            </svg>"##,
+        ),
+        (
+            "a clip on a group with a transform, in bounding-box units",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120">
+              <defs><clipPath id="c" clipPathUnits="objectBoundingBox"><path d="M0.5 0 L1 1 L0 1 Z"/></clipPath></defs>
+              <g transform="translate(20 10) rotate(10) scale(1.2)" clip-path="url(#c)">
+                <rect width="100" height="80" fill="#39c"/><circle cx="50" cy="40" r="25" fill="#fc0"/>
+              </g>
+            </svg>"##,
+        ),
+        (
+            "several overlapping shapes in one clip (their union)",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="140" height="100">
+              <defs><clipPath id="c">
+                <circle cx="45" cy="50" r="30"/><circle cx="85" cy="50" r="30"/><rect x="40" y="10" width="10" height="80"/>
+              </clipPath></defs>
+              <rect width="140" height="100" fill="#6a3" clip-path="url(#c)"/>
+            </svg>"##,
+        ),
+        (
+            "a clip path that is itself clipped",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">
+              <defs>
+                <clipPath id="outer"><rect x="0" y="0" width="70" height="120"/></clipPath>
+                <clipPath id="inner" clip-path="url(#outer)"><circle cx="60" cy="60" r="45"/></clipPath>
+              </defs>
+              <rect width="120" height="120" fill="#a3c" clip-path="url(#inner)"/>
+            </svg>"##,
+        ),
+        (
+            "nested clipped groups",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="140" height="100">
+              <defs>
+                <clipPath id="a"><rect x="10" y="10" width="100" height="70"/></clipPath>
+                <clipPath id="b"><circle cx="70" cy="45" r="40"/></clipPath>
+              </defs>
+              <g clip-path="url(#a)"><rect width="140" height="100" fill="#f90"/>
+                <g clip-path="url(#b)" transform="translate(5 0)"><rect width="140" height="100" fill="#06c"/></g>
+              </g>
+            </svg>"##,
+        ),
+        (
+            "an even-odd clip rule (a ring)",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">
+              <defs><clipPath id="c"><path clip-rule="evenodd" d="M60 10a50 50 0 1 0 0.001 0Z M60 35a25 25 0 1 1 -0.001 0Z"/></clipPath></defs>
+              <rect width="120" height="120" fill="#c36" clip-path="url(#c)"/>
+            </svg>"##,
+        ),
+    ] {
+        let (d, imp) = compare(svg, 240.0);
+        println!("{what}: {} of {} drawn pixels differ", d.differ, d.ink);
+        assert!(d.ink > 200, "{what}: nothing drawn");
+        assert!(
+            d.differ * 100 <= d.ink,
+            "{what}: {} of {} differ",
+            d.differ,
+            d.ink
+        );
+        assert!(
+            !imp.import.report.notes.iter().any(|n| n.contains("clip")),
+            "{what}: {:?}",
+            imp.import.report.notes
+        );
+        imp.ed.doc.check_invariants().unwrap();
+    }
+}
+
+#[test]
+fn an_empty_clip_hides_the_content_and_a_clip_keeps_the_group_selectable_as_one() {
+    // A clip with no area lets nothing through, as in a browser.
+    let e = import(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50">
+          <defs><clipPath id="c"/></defs>
+          <rect width="50" height="50" fill="#000" clip-path="url(#c)"/>
+          <rect x="5" y="5" width="10" height="10" fill="#f00"/>
+        </svg>"##,
+    )
+    .unwrap();
+    assert_eq!(shapes_in(&e), 1, "only the unclipped rectangle remains");
+
+    let imp = import(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+          <defs><clipPath id="c"><circle cx="50" cy="50" r="20"/></clipPath></defs>
+          <g id="art" clip-path="url(#c)"><rect width="100" height="100" fill="#c33"/></g>
+        </svg>"##,
+    )
+    .unwrap();
+    let doc = &imp.ed.doc;
+    // A click in the shape but outside the circle misses; inside it hits the clipped group.
+    assert!(doc
+        .hit_test(zara_doc::kurbo::Point::new(5.0, 5.0), 0.5)
+        .is_none());
+    let hit = doc
+        .hit_test(zara_doc::kurbo::Point::new(50.0, 50.0), 0.5)
+        .unwrap();
+    // The hit shape sits in the clipped group "art", which carries the clip.
+    let art = doc.node(hit).unwrap().parent.unwrap();
+    assert_eq!(doc.node(art).unwrap().name.as_deref(), Some("art"));
+    assert!(doc.node(art).unwrap().clip.is_some());
 }
