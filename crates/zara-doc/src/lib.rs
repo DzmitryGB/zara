@@ -1,6 +1,7 @@
 //! Document core (M1): scene graph with stable object IDs, styles,
 //! command-based undo/redo, R-tree hit testing and the native file format.
 
+pub mod base64;
 pub mod boolean;
 mod clip;
 mod command;
@@ -9,6 +10,7 @@ mod file;
 pub mod fillrule;
 pub mod geom;
 pub mod handles;
+mod image;
 mod layers;
 mod model;
 pub mod nodes;
@@ -24,6 +26,7 @@ pub use clip::{Clip, ClipError, CLIP_MIME, CLIP_VERSION};
 pub use command::{Command, Editor, SubTree};
 pub use doc::{DocError, Document};
 pub use file::{FileError, FORMAT_VERSION};
+pub use image::{ImageData, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE};
 pub use layers::LayerInfo;
 pub use model::{Cap, Dash, GradientStop, Join, Kind, Node, ObjId, Paint, Stroke, Style};
 pub use scene::{build_scene, scene_object};

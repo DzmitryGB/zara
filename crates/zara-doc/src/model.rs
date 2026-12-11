@@ -130,6 +130,12 @@ pub enum Kind {
         rx: f64,
         ry: f64,
     },
+    /// A raster picture stretched over the rectangle from the local origin to `(w, h)`.
+    Image {
+        w: f64,
+        h: f64,
+        image: crate::ImageData,
+    },
 }
 
 impl Kind {
@@ -163,6 +169,7 @@ impl Kind {
             Kind::Ellipse { rx, ry } => {
                 Some(Ellipse::new((0.0, 0.0), (*rx, *ry), 0.0).to_path(0.1))
             }
+            Kind::Image { w, h, .. } => Some(Rect::new(0.0, 0.0, *w, *h).to_path(0.1)),
             _ => None,
         }
     }
@@ -171,7 +178,7 @@ impl Kind {
     pub fn local_bounds(&self) -> Option<Rect> {
         match self {
             Kind::Path(p) => Some(p.control_box()),
-            Kind::Rect { w, h, .. } => Some(Rect::new(0.0, 0.0, *w, *h)),
+            Kind::Rect { w, h, .. } | Kind::Image { w, h, .. } => Some(Rect::new(0.0, 0.0, *w, *h)),
             Kind::Ellipse { rx, ry } => Some(Rect::new(-rx, -ry, *rx, *ry)),
             _ => None,
         }

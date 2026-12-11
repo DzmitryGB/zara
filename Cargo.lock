@@ -3163,6 +3163,7 @@ version = "0.0.0"
 dependencies = [
  "i_overlay",
  "kurbo",
+ "png",
  "resvg",
  "rstar",
  "serde",
@@ -3180,6 +3181,7 @@ dependencies = [
  "usvg",
  "zara-doc",
  "zara-render",
+ "zune-jpeg",
 ]
 
 [[package]]

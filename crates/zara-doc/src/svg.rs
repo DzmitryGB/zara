@@ -119,6 +119,19 @@ impl Writer {
                 if let Some(name) = &n.name {
                     let _ = write!(attrs, " id=\"{}\"", self.unique_id(name, "shape"));
                 }
+                if let Kind::Image { w, h, image } = leaf {
+                    // `preserveAspectRatio="none"`: the picture fills its rectangle exactly,
+                    // as it does on the canvas.
+                    let _ = writeln!(
+                        out,
+                        "{pad}<image{attrs} width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" \
+                         href=\"data:image/png;base64,{}\"{transform}/>",
+                        num(*w),
+                        num(*h),
+                        crate::base64::encode(image.png_bytes())
+                    );
+                    return;
+                }
                 let (tag, geometry) = match leaf {
                     Kind::Rect { w, h, radius } => {
                         let mut g = format!(" width=\"{}\" height=\"{}\"", num(*w), num(*h));

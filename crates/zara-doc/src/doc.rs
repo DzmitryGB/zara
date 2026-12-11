@@ -276,7 +276,8 @@ impl Document {
         let Some(path) = n.kind.local_path() else {
             return false;
         };
-        if n.style.fill.is_some() && crate::geom::winding(&path, local) != 0 {
+        let solid = n.style.fill.is_some() || matches!(n.kind, Kind::Image { .. });
+        if solid && crate::geom::winding(&path, local) != 0 {
             return true;
         }
         let scale = mean_scale(world).max(1e-12);

@@ -101,7 +101,11 @@ fn scene_object_cached(doc: &Document, id: ObjId, cache: &mut ClipCache) -> Opti
     if n.kind.is_container() || !doc.is_visible(id) {
         return None;
     }
-    if n.style.fill.is_none() && n.style.stroke.is_none() {
+    let image = match &n.kind {
+        Kind::Image { image, .. } => Some(image.render_image()),
+        _ => None,
+    };
+    if n.style.fill.is_none() && n.style.stroke.is_none() && image.is_none() {
         return None;
     }
     let clips = n.parent.and_then(|p| clips_for(doc, p, cache));
@@ -114,7 +118,8 @@ fn scene_object_cached(doc: &Document, id: ObjId, cache: &mut ClipCache) -> Opti
             n.style.fill.as_ref().map(paint),
             n.style.stroke.as_ref().map(stroke),
         )
-        .with_clips(clips),
+        .with_clips(clips)
+        .with_image(image),
     )
 }
 
