@@ -293,6 +293,15 @@ Rectangle {
                         }
                     }
                 }
+                Button {
+                    // The selected node: smooth (handle lines on both sides, kept in line) or a corner.
+                    width: parent.width
+                    text: panel.backend.nodeSmooth ? "Make node a corner (C)" : "Make node smooth (C)"
+                    enabled: panel.backend.nodeSelected
+                    onClicked: panel.backend.nodeToggleSmooth()
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Switch the selected node between smooth and corner"
+                }
                 Label {
                     width: parent.width
                     wrapMode: Text.WordWrap

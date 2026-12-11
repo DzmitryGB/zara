@@ -944,7 +944,6 @@ ApplicationWindow {
                 id: nodeMenu
                 MenuItem { text: "Break at Node"; onTriggered: root.pathCmd("break") }
                 MenuItem { text: "Delete Node"; onTriggered: backend.nodeDelete() }
-                MenuItem { text: "Smooth / Corner"; onTriggered: backend.nodeToggleSmooth() }
             }
             Menu {
                 id: lineMenu
@@ -2025,9 +2024,18 @@ ApplicationWindow {
                 console.log("nodecheck split: result=" + r2 + " nodes=" + count() + " selSmooth=" + backend.nodeSmooth)
                 stage = 3
             } else if (stage === 3) {
+                // The split node starts smooth, with handles. Toggle: it becomes a corner without handles;
+                // toggle again: smooth with handles once more.
+                var born = a(2)
+                console.log("nodecheck new anchor starts smooth (expect true, handles): smooth=" + backend.nodeSmooth + " hasHandles="
+                            + (Math.abs(born[4] - born[0]) > 1e-6))
+                backend.nodeToggleSmooth()
+                var corner = a(2)
+                console.log("nodecheck toggled to corner (expect false, no handles): smooth=" + backend.nodeSmooth + " hasHandles="
+                            + (Math.abs(corner[4] - corner[0]) > 1e-6))
                 backend.nodeToggleSmooth()
                 var s = a(2)
-                console.log("nodecheck smoothed new anchor: smooth=" + backend.nodeSmooth + " hasHandles="
+                console.log("nodecheck toggled back to smooth (expect true, handles): smooth=" + backend.nodeSmooth + " hasHandles="
                             + (Math.abs(s[4] - s[0]) > 1e-6))
                 // Drag its outgoing handle down: the incoming one must stay in line (mirrored direction).
                 var r3 = backend.nodePress(s[4], s[5], tol, 0)
@@ -2035,7 +2043,7 @@ ApplicationWindow {
                 backend.nodeRelease()
                 var t = a(2)
                 var cross = (t[2] - t[0]) * (t[5] - t[1]) - (t[3] - t[1]) * (t[4] - t[0])
-                console.log("nodecheck handle: grabbed=" + r3 + " collinear=" + (Math.abs(cross) < 1e-6 * Math.hypot(t[4] - t[0], t[5] - t[1]) * Math.hypot(t[2] - t[0], t[3] - t[1]) + 1e-6)
+                console.log("nodecheck handle (expect grabbed=2, collinear, smooth): grabbed=" + r3 + " collinear=" + (Math.abs(cross) < 1e-6 * Math.hypot(t[4] - t[0], t[5] - t[1]) * Math.hypot(t[2] - t[0], t[3] - t[1]) + 1e-6)
                             + " smooth=" + backend.nodeSmooth)
                 stage = 4
             } else if (stage === 4) {
@@ -2050,8 +2058,8 @@ ApplicationWindow {
             } else if (stage === 5) {
                 stage = 6
                 save("deleted", function() {
-                    for (var i = 0; i < 6; i++) backend.undo()      // commit, move, split, smooth, handle, delete
-                    console.log("nodecheck after 6 undos: objects=" + backend.objectCount + " modified=" + backend.modified)
+                    for (var i = 0; i < 7; i++) backend.undo()      // commit, move, split, corner, smooth again, handle, delete
+                    console.log("nodecheck after 7 undos: objects=" + backend.objectCount + " modified=" + backend.modified)
                 })
             } else if (stage === 6) {
                 stage = 7
@@ -2165,7 +2173,7 @@ ApplicationWindow {
             function subs() { var j = backend.nodesJson; return j === "" ? 0 : JSON.parse(j).subs.length }
             function log(what) {
                 console.log("nodeaddcheck " + what + ": tool=" + root.activeTool + " nodes=" + nodes() + " subpaths=" + subs()
-                            + " nodeSelected=" + backend.nodeSelected + " objects=" + backend.objectCount)
+                            + " nodeSelected=" + backend.nodeSelected + " smooth=" + backend.nodeSmooth + " objects=" + backend.objectCount)
             }
             function drag(x0, y0, x1, y1) {
                 tc.mousePress(tool, x0, y0, Qt.LeftButton, Qt.NoModifier)
@@ -2188,7 +2196,7 @@ ApplicationWindow {
                     var xs = d.map(function(q) { return q[0] }), ys = d.map(function(q) { return q[1] })
                     var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs), y0 = Math.min.apply(null, ys)
                     tc.mouseDoubleClickSequence(tool, sx((x0 + x1) / 2), sy(y0), Qt.LeftButton, Qt.NoModifier)
-                    log("double-click on the top edge (expect 5 nodes, the new one selected)") },
+                    log("double-click on the top edge (expect 5 nodes, the new one selected and smooth)") },
                 function() { log("break at the selected node: status " + backend.breakAtNode() + " (expect subpaths=1, open, 6 anchors: the cut node at both ends)") },
                 function() { backend.undo(); log("undo the break (expect 5 nodes, closed)") },
                 function() { backend.undo(); log("undo the added node (expect 4 nodes)") },

@@ -1409,14 +1409,22 @@ impl BackendRust {
     }
 
     /// Handle a press under the node tool; see `node_press` for the return value.
-    /// Split the edited path's nearest segment (within `tol` of `p`) with a new anchor that leaves
-    /// the shape unchanged. One undo step. Returns the new anchor.
+    /// Split the edited path's nearest segment (within `tol` of `p`) with a new smooth anchor that
+    /// leaves the shape unchanged. One undo step. Returns the new anchor.
     fn insert_node_at(&mut self, p: Point, tol: f64) -> Option<NodeRef> {
         let (np, _) = self.node_obj.and_then(|id| self.node_world(id))?;
         let h = np.nearest_segment(p).filter(|h| h.distance <= tol)?;
         let mut added = None;
         self.edit_nodes(false, |np| {
             added = np.insert_at(h.sub, h.seg, h.t);
+            // A node on a straight edge starts smooth: handles on both sides, along the edge, so
+            // the shape does not change but there is something to drag out. (On a curve the new
+            // node is smooth already.)
+            if let Some(n) = added {
+                if !np.is_smooth(n) {
+                    np.set_smooth(n, true);
+                }
+            }
             added.is_some()
         });
         added

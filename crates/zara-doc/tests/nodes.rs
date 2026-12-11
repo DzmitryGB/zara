@@ -303,3 +303,39 @@ fn transforming_maps_anchors_and_handles() {
     }
     let _ = PathEl::ClosePath;
 }
+
+/// A node added on a straight edge can start out smooth (handles on both sides, along the edge)
+/// without changing the shape: every point of the new outline still lies on the old one.
+#[test]
+fn a_new_node_on_a_straight_edge_can_be_smooth_without_changing_the_shape() {
+    use kurbo::{ParamCurve, ParamCurveNearest, Shape};
+    let mut square = BezPath::new();
+    square.move_to((0.0, 0.0));
+    square.line_to((100.0, 0.0));
+    square.line_to((100.0, 60.0));
+    square.line_to((0.0, 60.0));
+    square.close_path();
+    for (seg, t) in [(0usize, 0.5), (0, 0.13), (1, 0.8), (2, 0.4), (3, 0.5)] {
+        let mut np = NodePath::from_bezpath(&square);
+        let n = np.insert_at(0, seg, t).unwrap();
+        assert!(!np.is_smooth(n), "a straight-edge node starts as a corner");
+        np.set_smooth(n, true);
+        assert!(np.is_smooth(n), "seg {seg} t {t}: handles on both sides");
+        let a = np.anchor(n).unwrap();
+        assert!(a.handle_in.hypot() > 1e-6 && a.handle_out.hypot() > 1e-6);
+        let out = np.to_bezpath();
+        let on_old = |p: Point| {
+            square
+                .segments()
+                .map(|s| s.nearest(p, 1e-9).distance_sq)
+                .fold(f64::INFINITY, f64::min)
+        };
+        for s in out.segments() {
+            for k in 0..=20 {
+                let p = s.eval(k as f64 / 20.0);
+                assert!(on_old(p) < 1e-12, "seg {seg} t {t}: {p:?} left the outline");
+            }
+        }
+        assert!((out.area() - square.area()).abs() < 1e-6);
+    }
+}
