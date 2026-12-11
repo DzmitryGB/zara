@@ -9,6 +9,7 @@ fn main() {
             "qml/Section.qml",
             "qml/SidePanel.qml",
             "qml/Toolbar.qml",
+            "qml/OptionsBar.qml",
         ]))
         .qt_module("Quick")
         .qt_module("Qml")

@@ -22,6 +22,8 @@ ApplicationWindow {
         category: "ui"
         // Where the tool dock floats: "left" (the default), "right", "top" or "bottom".
         property string toolbarSide: "left"
+        // Whether the width and height boxes keep the proportions (the chain between them).
+        property bool keepProportions: false
     }
     // What the window was before fullscreen (windowed or maximised), so leaving fullscreen puts it back
     // the way it was instead of always un-maximising.
@@ -42,6 +44,12 @@ ApplicationWindow {
         if (backend.textEditing) return true
         var f = root.activeFocusItem
         return !!f && f.cursorPosition !== undefined
+    }
+    // True while a number box (in the bar or the panel) has the keyboard, where Escape means "put the
+    // old number back", not "deselect".
+    function inNumberBox() {
+        var f = root.activeFocusItem
+        return !backend.textEditing && !!f && f.cursorPosition !== undefined
     }
     property int activeTool: -1
     // Delete removes the selected objects, except while the node tool has an anchor selected
@@ -623,7 +631,7 @@ ApplicationWindow {
 
     TileCanvas {
         id: canvas
-        anchors { left: parent.left; top: parent.top; bottom: parent.bottom; right: root.chromeHidden ? parent.right : panel.left }
+        anchors { left: parent.left; top: root.chromeHidden ? parent.top : optbar.bottom; bottom: parent.bottom; right: root.chromeHidden ? parent.right : panel.left }
 
         onViewChanged: backend.updateView(width * dpr, height * dpr, panX, panY, zoomIndex, dpr)
 
@@ -1409,14 +1417,21 @@ ApplicationWindow {
         }
     }
 
-    Row {
-        id: snapRow
-        anchors { right: canvas.right; top: parent.top; margins: 8 }
-        spacing: 4
+    // The options bar: size now, and (next) properties, transparency and the active tool's options.
+    OptionsBar {
+        id: optbar
+        backend: backend
         z: 10
+        linked: ui.keepProportions
+        onLinkedChanged: ui.keepProportions = linked
+        anchors { left: parent.left; right: root.chromeHidden ? parent.right : panel.left; top: parent.top
+                  topMargin: root.chromeHidden ? -height : 0 }
+        // Like the panel, it slides away and fades while the canvas takes its place at once.
         opacity: root.chromeHidden ? 0 : 1
         visible: opacity > 0.01
+        Behavior on anchors.topMargin { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
         Behavior on opacity { NumberAnimation { duration: 140 } }
+        onDone: tool.forceActiveFocus()
         Button { action: actGrid; text: "Grid snap (G)" }
         Button { action: actObjSnap; text: "Object snap (S)" }
     }
@@ -1446,7 +1461,7 @@ ApplicationWindow {
     Shortcut { sequence: "Shift+Up"; enabled: !tool.dragging; onActivated: backend.nudge(0, -10) }
     Shortcut { sequence: "Shift+Down"; enabled: !tool.dragging; onActivated: backend.nudge(0, 10) }
 
-    Shortcut { sequences: ["Escape"]; onActivated: { if (backend.penSvg !== "") backend.penCancel(); else if (root.activeTool >= 0) root.activeTool = -1; else backend.clearSelection() } }
+    Shortcut { sequences: ["Escape"]; enabled: !root.inNumberBox(); onActivated: { if (backend.penSvg !== "") backend.penCancel(); else if (root.activeTool >= 0) root.activeTool = -1; else backend.clearSelection() } }
 
     Label {
         anchors { left: parent.left; bottom: parent.bottom; margins: 8 }
@@ -2351,6 +2366,73 @@ ApplicationWindow {
                 stage++
             }
         }
+        // The width and height boxes, with real typing: a size lands exactly, Enter returns the keyboard to the
+        // canvas (so the next Ctrl+Z is the document's undo), one edit is one undo step, the chain keeps the
+        // proportions, Tab moves between boxes instead of hiding things, Escape and bad input put the old
+        // number back, nothing selected disables the boxes, and the chain setting is kept for the next run.
+        function sizeScript() {
+            if (!idle()) return
+            var tl = canvas.width, th = canvas.height
+            function find(item, name) {
+                if (item.objectName === name) return item
+                for (var i = 0; i < item.children.length; ++i) { var r = find(item.children[i], name); if (r) return r }
+                return null
+            }
+            var wb = find(optbar, "sizeW"), hb = find(optbar, "sizeH"), chain = find(optbar, "sizeLink")
+            function n2(v) { return Number(v).toFixed(2) }
+            function log(what) {
+                console.log("sizecheck " + what + ": geom=" + n2(backend.geomW) + "x" + n2(backend.geomH) + " boxes=" + wb.field.text + "," + hb.field.text
+                            + " linked=" + optbar.linked + " objects=" + backend.objectCount + " sel=" + backend.selectionCount
+                            + " enabled=" + wb.enabled + "," + hb.enabled + " chromeHidden=" + root.chromeHidden + " focus=" + (wb.field.activeFocus ? "W" : hb.field.activeFocus ? "H" : root.activeFocusItem === tool ? "canvas" : "other"))
+            }
+            function drag(x0, y0, x1, y1) {
+                tc.mousePress(tool, x0, y0, Qt.LeftButton, Qt.NoModifier)
+                for (var i = 1; i <= 10; i++)
+                    tc.mouseMove(tool, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10, 0, Qt.LeftButton)
+                tc.mouseRelease(tool, x1, y1, Qt.LeftButton, Qt.NoModifier)
+            }
+            function typeInto(box, text, key) {
+                tc.mouseClick(box.field, 10, 10, Qt.LeftButton, Qt.NoModifier)
+                tc.keyClick(Qt.Key_A, Qt.ControlModifier)
+                for (var c = 0; c < text.length; c++) tc.keyClick(text.charAt(c))
+                if (key !== undefined) tc.keyClick(key)
+            }
+            var steps = [
+                function() { tc = Qt.createQmlObject('import QtQuick; import QtTest; TestCase { when: false }', root, "tc")
+                             backend.newDocument(); log("empty document, chain as kept from any earlier run (expect boxes disabled)") },
+                function() { root.activeTool = 0; drag(tl * 0.3, th * 0.3, tl * 0.6, th * 0.6); root.activeTool = -1; stash = [backend.geomW, backend.geomH]
+                             log("rectangle drawn and selected (boxes show its size)") },
+                function() { typeInto(wb, "200", Qt.Key_Return) },
+                function() { log("W typed 200 + Enter, chain off (expect 200 x " + n2(stash[1]) + ", focus back on canvas)") },
+                function() { tc.keyClick(Qt.Key_Z, Qt.ControlModifier) },
+                function() { log("Ctrl+Z (expect the original " + n2(stash[0]) + " x " + n2(stash[1]) + " and the rectangle still there: one step)") },
+                function() { tc.keyClick(Qt.Key_Z, Qt.ShiftModifier | Qt.ControlModifier) },
+                function() { log("Ctrl+Shift+Z (expect 200 again)") },
+                function() { tc.mouseClick(chain, 15, 14, Qt.LeftButton, Qt.NoModifier) },
+                function() { log("clicked the chain (expect linked=true)") },
+                function() { typeInto(wb, "400", Qt.Key_Return) },
+                function() { log("W 400 + Enter with the chain on (expect 400 x " + n2(stash[1] * 2) + ": height doubled with it)") },
+                function() { typeInto(hb, "100", Qt.Key_Tab) },
+                function() { log("H 100 + Tab (expect W follows to " + n2(100 * 400 / (stash[1] * 2)) + ", focus moved to W)") },
+                function() { typeInto(hb, "55"); tc.keyClick(Qt.Key_Escape) },
+                function() { log("typed 55 in H then Escape (expect H back to 100, nothing applied, focus on canvas)") },
+                function() { typeInto(wb, "0"); tc.keyClick(Qt.Key_Tab) },
+                function() { log("typed 0 in W then Tab (expect W back to 90.91, nothing applied, focus now in H)") },
+                function() { tc.keyClick(Qt.Key_Escape); tc.mouseClick(tool, tl * 0.92, th * 0.92, Qt.LeftButton, Qt.NoModifier) },
+                function() { log("clicked empty canvas (expect nothing selected, boxes disabled)") },
+            ]
+            if (stage % 2 === 0) {
+                var i = stage / 2
+                if (i >= steps.length) { root.closeConfirmed = true; Qt.quit(); return }
+                steps[i]()
+                stage++
+            } else {
+                var n = (stage - 1) / 2
+                stage++
+                if (n === steps.length - 1) root.closeConfirmed = true
+                save("s" + n, null, n < steps.length - 1, n === 11 ? optbar : null)
+            }
+        }
         // Tab and F11 with real key presses: everything hides and comes back, the canvas takes the freed
         // space, tool keys and drawing still work while hidden, Tab stays a plain key while text is being
         // typed, and the frames during the animation keep their pace.
@@ -2360,7 +2442,7 @@ ApplicationWindow {
             var tl = canvas.width, th = canvas.height
             function state() {
                 return "hidden=" + root.chromeHidden + " dock=" + (dock.visible ? "on" : "off") + " panel=" + (panel.visible ? "on" : "off")
-                       + " menu=" + (root.menuBar.visible ? "on" : "off") + " snap=" + (snapRow.visible ? "on" : "off")
+                       + " menu=" + (root.menuBar.visible ? "on" : "off") + " snap=" + (optbar.visible ? "on" : "off")
                        + " canvas=" + Math.round(canvas.width) + "x" + Math.round(canvas.height) + " window=" + root.width + "x" + root.height
             }
             function log(what) { console.log("tabcheck " + what + ": " + state() + " tool=" + root.activeTool + " objects=" + backend.objectCount) }
@@ -3025,6 +3107,7 @@ ApplicationWindow {
             if (kind === "fade") { fadeScript(); return }
             if (kind === "dock") { dockScript(); return }
             if (kind === "tab") { tabScript(); return }
+            if (kind === "size") { sizeScript(); return }
             if (kind === "bool") { boolScript(); return }
             if (kind === "paths") { pathsScript(); return }
             if (kind === "svg") { svgScript(); return }
