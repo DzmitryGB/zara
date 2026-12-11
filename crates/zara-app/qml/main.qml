@@ -629,6 +629,15 @@ ApplicationWindow {
 
         onViewChanged: backend.updateView(width * dpr, height * dpr, panX, panY, zoomIndex, dpr)
 
+        // When the canvas moves down or up in the window (the options bar grew or shrank, or the
+        // chrome was hidden), shift the view the opposite way so the drawing stays exactly where it
+        // was on screen instead of jumping.
+        property real lastY: -1
+        onYChanged: {
+            if (lastY >= 0 && Math.abs(y - lastY) > 0.01) setView(panX, panY + (y - lastY) * dpr, zoomIndex)
+            lastY = y
+        }
+
         // Middle button pans.
         DragHandler {
             id: pan
@@ -1387,6 +1396,17 @@ ApplicationWindow {
             }
         }
 
+        // The zoom, Fit and the snap toggles, floating at the bottom-right.
+        StatusPill {
+            id: pill
+            z: 20
+            zoom: canvas.scale
+            gridAction: actGrid
+            snapAction: actObjSnap
+            shown: !root.chromeHidden
+            onFit: root.fitAll()
+        }
+
         // The tool dock floats over the canvas (it never resizes it).
         Toolbar {
             id: dock
@@ -1434,8 +1454,6 @@ ApplicationWindow {
         Behavior on anchors.topMargin { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
         Behavior on opacity { NumberAnimation { duration: 140 } }
         onDone: tool.forceActiveFocus()
-        Button { action: actGrid; text: "Grid snap (G)" }
-        Button { action: actObjSnap; text: "Object snap (S)" }
     }
     Shortcut { sequence: "V"; onActivated: root.activeTool = -1 }
     Shortcut { sequence: "R"; onActivated: root.activeTool = 0 }
@@ -2368,6 +2386,69 @@ ApplicationWindow {
                 stage++
             }
         }
+        // The drawing stays where it is on screen when the canvas moves (the options bar changing height as
+        // the tool changes, Tab hiding and showing everything), and the status pill: zoom readout, Fit,
+        // and the two snap toggles, clicked for real, without drawing anything underneath.
+        function steadyScript() {
+            if (!idle()) return
+            var tl = canvas.width, th = canvas.height
+            function find(item, name) {
+                if (item.objectName === name) return item
+                for (var i = 0; i < item.children.length; ++i) { var r = find(item.children[i], name); if (r) return r }
+                return null
+            }
+            // Where the selection's top-left corner is in the window, in pixels.
+            function wx() { return canvas.x + backend.selX * canvas.scale - canvas.panX / canvas.dpr }
+            function wy() { return canvas.y + backend.selY * canvas.scale - canvas.panY / canvas.dpr }
+            function log(what) {
+                console.log("steadycheck " + what + ": corner=(" + wx().toFixed(2) + "," + wy().toFixed(2) + ") barH=" + Math.round(optbar.height)
+                            + " canvasY=" + Math.round(canvas.y) + " hidden=" + root.chromeHidden + " zoom=" + canvas.scale.toFixed(3) + " objects=" + backend.objectCount)
+            }
+            function drag(x0, y0, x1, y1) {
+                tc.mousePress(tool, x0, y0, Qt.LeftButton, Qt.NoModifier)
+                for (var i = 1; i <= 10; i++)
+                    tc.mouseMove(tool, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10, 0, Qt.LeftButton)
+                tc.mouseRelease(tool, x1, y1, Qt.LeftButton, Qt.NoModifier)
+            }
+            function chip(name) { var c = find(pill, name); tc.mouseClick(c, c.width / 2, c.height / 2, Qt.LeftButton, Qt.NoModifier) }
+            var steps = [
+                function() { tc = Qt.createQmlObject('import QtQuick; import QtTest; TestCase { when: false }', root, "tc")
+                             backend.newDocument(); root.activeTool = 0; log("start, rectangle tool") },
+                function() { drag(tl * 0.3, th * 0.3, tl * 0.6, th * 0.6); root.activeTool = -1 },
+                function() { log("rectangle drawn and selected (the reference position)") },
+                function() { root.activeTool = 7 },
+                function() { log("text tool: the bar grows for the text options (expect the same corner)") },
+                function() { root.activeTool = -1 },
+                function() { log("back to select, the bar shrinks (expect the same corner)") },
+                function() { tc.keyClick(Qt.Key_Tab) },
+                function() { },
+                function() { log("Tab hid everything, the canvas moved to the top (expect the same corner)") },
+                function() { tc.keyClick(Qt.Key_Tab) },
+                function() { },
+                function() { log("Tab showed everything (expect the same corner)") },
+                function() { var g = find(pill, "gridChip"), s = find(pill, "snapChip")
+                             console.log("steadycheck pill: zoom readout='" + find(pill, "zoomReadout").text + "' (expect " + Math.round(canvas.scale * 100) + "%) grid=" + actGrid.checked + " snap=" + actObjSnap.checked
+                                         + " chips lit " + g.active + "/" + s.active) },
+                function() { chip("gridChip"); chip("snapChip") },
+                function() { var g = find(pill, "gridChip"), s = find(pill, "snapChip")
+                             console.log("steadycheck clicked Grid and Snap: grid=" + actGrid.checked + " snap=" + actObjSnap.checked + " chips lit " + g.active + "/" + s.active + " objects=" + backend.objectCount + " (Snap starts on, so expect grid on and snap off, 1 object)") },
+                function() { chip("gridChip") },
+                function() { console.log("steadycheck clicked Grid again: grid=" + actGrid.checked + " (expect off)") },
+                function() { tc.mouseClick(pill, 3, 3, Qt.LeftButton, Qt.NoModifier); chip("fitChip") },
+                function() { console.log("steadycheck clicked the pill's own edge, then Fit: objects=" + backend.objectCount + " zoom=" + canvas.scale.toFixed(3) + " readout='" + find(pill, "zoomReadout").text + "' (expect 1 object; the rectangle fits the view)") },
+            ]
+            if (stage % 2 === 0) {
+                var i = stage / 2
+                if (i >= steps.length) { root.closeConfirmed = true; Qt.quit(); return }
+                steps[i]()
+                stage++
+            } else {
+                var n = (stage - 1) / 2
+                stage++
+                if (n === steps.length - 1) root.closeConfirmed = true
+                save("y" + n, null, n < steps.length - 1)
+            }
+        }
         // The tool options in the bar, with real clicks and typing: the rectangle's corner radius (one undo
         // step), text font/size/bold/align/line height while a text is being typed (the typing carries on
         // afterwards), the node buttons (enabled only with a node selected), and each tool's options
@@ -2452,7 +2533,16 @@ ApplicationWindow {
                 var n = (stage - 1) / 2
                 stage++
                 if (n === steps.length - 1) root.closeConfirmed = true
-                save("o" + n, null, n < steps.length - 1, [10, 12, 16, 22, 24].indexOf(n) >= 0 ? optbar : null)
+                var more = n < steps.length - 1
+                if ([10, 16, 22, 24, 28].indexOf(n) < 0) { save("o" + n, null, more); return }
+                // Whole-window views are stitched afterwards from three grabs (the window itself can't be
+                // grabbed in one go): the canvas, then the options bar, then the side panel.
+                save("o" + n, function() {
+                    var c = canvas.mapToItem(root.contentItem, 0, 0), b = optbar.mapToItem(root.contentItem, 0, 0), q = panel.mapToItem(root.contentItem, 0, 0)
+                    console.log("toolcheck layout " + n + ": W=" + root.contentItem.width + " H=" + root.contentItem.height + " canvas=" + c.x + "," + c.y
+                                + " bar=" + b.x + "," + b.y + " panel=" + q.x + "," + q.y)
+                    save("b" + n, function() { save("p" + n, null, more, panel) }, more, optbar)
+                }, more)
             }
         }
         // The width and height boxes, with real typing: a size lands exactly, Enter returns the keyboard to the
@@ -2531,7 +2621,7 @@ ApplicationWindow {
             var tl = canvas.width, th = canvas.height
             function state() {
                 return "hidden=" + root.chromeHidden + " dock=" + (dock.visible ? "on" : "off") + " panel=" + (panel.visible ? "on" : "off")
-                       + " menu=" + (root.menuBar.visible ? "on" : "off") + " snap=" + (optbar.visible ? "on" : "off")
+                       + " menu=" + (root.menuBar.visible ? "on" : "off") + " snap=" + (pill.visible ? "on" : "off")
                        + " canvas=" + Math.round(canvas.width) + "x" + Math.round(canvas.height) + " window=" + root.width + "x" + root.height
             }
             function log(what) { console.log("tabcheck " + what + ": " + state() + " tool=" + root.activeTool + " objects=" + backend.objectCount) }
@@ -3199,6 +3289,7 @@ ApplicationWindow {
             if (kind === "tab") { tabScript(); return }
             if (kind === "size") { sizeScript(); return }
             if (kind === "toolopts") { toolOptsScript(); return }
+            if (kind === "steady") { steadyScript(); return }
             if (kind === "bool") { boolScript(); return }
             if (kind === "paths") { pathsScript(); return }
             if (kind === "svg") { svgScript(); return }

@@ -65,7 +65,9 @@ Rectangle {
         id: nb
         property string label: ""
         property real value: 0
-        property string unit: "px"
+        property string unit: ""
+        // Shown when the pointer rests on the box.
+        property string tip: ""
         property real minimum: 0.01
         property real maximum: 1000000
         property alias field: tf
@@ -84,6 +86,9 @@ Rectangle {
             height: 28
             selectByMouse: true
             horizontalAlignment: Text.AlignRight
+            ToolTip.visible: nb.tip !== "" && hovered && !activeFocus
+            ToolTip.delay: 500
+            ToolTip.text: nb.tip
             validator: DoubleValidator { bottom: nb.minimum; top: nb.maximum; decimals: 2; notation: DoubleValidator.StandardNotation }
             onAccepted: { focus = false }                       // Enter: leaving the box commits it
             onEditingFinished: {
@@ -223,16 +228,20 @@ Rectangle {
         Flow {
             id: flow
             anchors { left: parent.left; right: extraRow.left; rightMargin: 12; top: parent.top }
-            spacing: 16
+            // One spacing serves both directions, so it is small (rows sit close); each group carries
+            // its own gap after it as right padding, and a hidden group takes no room at all.
+            spacing: 4
 
             // ---- Size ----
             Row {
                 id: sizeRow
                 spacing: 4
+                rightPadding: 12
                 readonly property bool has: bar.hasSel && bar.backend.geomW > 0
                 NumberBox {
                     id: wBox
                     objectName: "sizeW"
+                    tip: "Width of the selection in pixels, without strokes"
                     label: "W"
                     value: bar.backend.geomW
                     active: sizeRow.has
@@ -273,6 +282,7 @@ Rectangle {
                 NumberBox {
                     id: hBox
                     objectName: "sizeH"
+                    tip: "Height of the selection in pixels, without strokes"
                     label: "H"
                     value: bar.backend.geomH
                     active: sizeRow.has && bar.backend.geomH > 0
@@ -287,6 +297,7 @@ Rectangle {
             // ---- Fill and stroke ----
             PaintRow {
                 objectName: "fillRow"
+                rightPadding: 12
                 which: "fill"; title: "Fill"
                 color: bar.backend.styleFill === "" ? "#000000" : bar.backend.styleFill
                 on: bar.backend.styleFillOn
@@ -294,6 +305,7 @@ Rectangle {
             }
             Row {
                 spacing: 4
+                rightPadding: 12
                 PaintRow {
                     objectName: "strokeRow"
                     which: "stroke"; title: "Stroke"
@@ -303,6 +315,7 @@ Rectangle {
                 }
                 NumberBox {
                     objectName: "strokeWidth"
+                    tip: "Stroke width in pixels"
                     value: bar.backend.styleStrokeWidth
                     minimum: 0
                     active: bar.hasSel && bar.backend.styleStrokeOn
@@ -314,8 +327,10 @@ Rectangle {
             // ---- Rectangle options ----
             NumberBox {
                 objectName: "radiusBox"
+                tip: "Corner radius in pixels, for the selected rectangles and ones you draw next"
+                rightPadding: 12
                 visible: bar.rectActive
-                label: "Corner radius"
+                label: "Radius"
                 value: bar.backend.cornerRadius
                 minimum: 0
                 // Applies to the selected rectangles and to ones drawn next; too large is capped at half
@@ -329,6 +344,7 @@ Rectangle {
                 objectName: "textGroup"
                 visible: bar.textActive
                 spacing: 6
+                rightPadding: 12
                 ComboBox {
                     id: familyBox
                     objectName: "fontFamily"
@@ -397,6 +413,7 @@ Rectangle {
                 objectName: "nodeGroup"
                 visible: bar.nodeActive
                 spacing: 6
+                rightPadding: 12
                 Button {
                     objectName: "nodeSmooth"
                     height: 28; padding: 8
@@ -429,12 +446,33 @@ Rectangle {
             Row {
                 id: fadeGroup
                 spacing: 8
+                rightPadding: 12
                 enabled: bar.hasSel
                 opacity: bar.hasSel ? 1 : 0.45
                 // 0 none, 1 flat, 2 linear, 3 radial.
                 readonly property int mode: bar.backend.transparencyMode
                 readonly property bool fades: mode >= 2
-                Label { text: "Transparency"; anchors.verticalCenter: parent.verticalCenter }
+                // The universal transparency mark: a small chequerboard.
+                Item {
+                    objectName: "fadeIcon"
+                    width: 22; height: 22
+                    anchors.verticalCenter: parent.verticalCenter
+                    Rectangle { anchors.fill: parent; radius: 3; color: "white"; border.color: "#808080"; border.width: 1 }
+                    Repeater {
+                        model: [[1, 1], [2, 2], [1, 3], [3, 1], [3, 3]]
+                        delegate: Rectangle {
+                            required property var modelData
+                            x: modelData[0] * 5 + 1; y: modelData[1] * 5 + 1
+                            width: 5; height: 5
+                            color: "#c4c4c4"
+                            visible: x < 19 && y < 19
+                        }
+                    }
+                    MouseArea { id: fadeIconHover; anchors.fill: parent; hoverEnabled: true }
+                    ToolTip.visible: fadeIconHover.containsMouse
+                    ToolTip.delay: 400
+                    ToolTip.text: "Transparency"
+                }
                 Row {
                     id: modeRow
                     spacing: 2

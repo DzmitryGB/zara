@@ -10,6 +10,7 @@ fn main() {
             "qml/SidePanel.qml",
             "qml/Toolbar.qml",
             "qml/OptionsBar.qml",
+            "qml/StatusPill.qml",
         ]))
         .qt_module("Quick")
         .qt_module("Qml")
