@@ -75,6 +75,52 @@ pub fn region_scene(
     Scene::new(objects)
 }
 
+/// How `see_through` makes objects see-through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fade {
+    Flat,
+    Linear,
+    Radial,
+}
+
+/// Make every object half see-through: the same everywhere, fading left to right, or fading
+/// from the middle out along the ellipse that fits its box (laid over the object's own box, as
+/// the document does). To measure what transparency costs.
+pub fn see_through(mut scene: Scene, fade: Fade) -> Scene {
+    use crate::Alpha;
+    for o in Arc::make_mut(&mut scene.objects).iter_mut() {
+        let o = Arc::make_mut(o);
+        // The box in the object's own space.
+        let local = match &o.path {
+            Some(p) => crate::kurbo::Shape::bounding_box(p.as_ref()),
+            None => crate::kurbo::Rect::new(
+                o.bounds.x0 as f64,
+                o.bounds.y0 as f64,
+                o.bounds.x1 as f64,
+                o.bounds.y1 as f64,
+            ),
+        };
+        let alpha = match fade {
+            Fade::Flat => Alpha::Flat(0.5),
+            Fade::Linear => Alpha::Linear {
+                p0: crate::kurbo::Point::new(local.x0, local.center().y),
+                p1: crate::kurbo::Point::new(local.x1, local.center().y),
+                a0: 1.0,
+                a1: 0.1,
+            },
+            Fade::Radial => Alpha::Radial {
+                center: local.center(),
+                rx: local.width() * 0.5,
+                ry: local.height() * 0.5,
+                a0: 1.0,
+                a1: 0.1,
+            },
+        };
+        o.alpha = Some(alpha);
+    }
+    scene
+}
+
 /// Give every object a two-stop linear gradient fill (`gradient`) and/or a
 /// 1.5-unit outline (`outline`), to measure the cost of styling instead of flat colour.
 pub fn enrich(mut scene: Scene, gradient: bool, outline: bool) -> Scene {

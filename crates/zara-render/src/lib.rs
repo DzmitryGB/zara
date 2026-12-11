@@ -81,6 +81,40 @@ impl fmt::Debug for RenderImage {
     }
 }
 
+/// How see-through an object is, fill and stroke together, in the object's local space. Values
+/// are opacity (1 is solid, 0 is invisible).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Alpha {
+    /// The same everywhere.
+    Flat(f32),
+    /// `a0` at `p0` to `a1` at `p1`, held beyond both ends.
+    Linear {
+        p0: kurbo::Point,
+        p1: kurbo::Point,
+        a0: f32,
+        a1: f32,
+    },
+    /// `a0` at `center` to `a1` on the ellipse with radii `rx` and `ry` (axis-aligned in local
+    /// space), held beyond it.
+    Radial {
+        center: kurbo::Point,
+        rx: f64,
+        ry: f64,
+        a0: f32,
+        a1: f32,
+    },
+}
+
+impl Alpha {
+    /// True if drawing with it looks the same as without.
+    pub fn is_solid(&self) -> bool {
+        match *self {
+            Alpha::Flat(a) => a >= 1.0,
+            Alpha::Linear { a0, a1, .. } | Alpha::Radial { a0, a1, .. } => a0 >= 1.0 && a1 >= 1.0,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PathObj {
     pub id: u64,
@@ -99,6 +133,9 @@ pub struct PathObj {
     /// A picture filling the object's path (a rectangle from the local origin); its pixels are
     /// stretched to the path's bounding box. Fill and stroke are still drawn as well.
     pub image: Option<Arc<RenderImage>>,
+    /// Makes the whole object (fill, stroke and picture) see-through, in local space. `None`
+    /// is solid.
+    pub alpha: Option<Alpha>,
 }
 
 fn rect_from(b: kurbo::Rect) -> Rect {
@@ -122,6 +159,7 @@ impl PathObj {
             stroke: None,
             clips: None,
             image: None,
+            alpha: None,
         }
     }
 
@@ -136,6 +174,7 @@ impl PathObj {
             stroke: None,
             clips: None,
             image: None,
+            alpha: None,
         }
     }
 
@@ -158,6 +197,7 @@ impl PathObj {
             stroke,
             clips: None,
             image: None,
+            alpha: None,
         }
     }
 
@@ -169,6 +209,12 @@ impl PathObj {
 
     pub fn with_image(mut self, image: Option<Arc<RenderImage>>) -> Self {
         self.image = image;
+        self
+    }
+
+    /// Make the whole object see-through (`None`, or a solid value, leaves it as it is).
+    pub fn with_alpha(mut self, alpha: Option<Alpha>) -> Self {
+        self.alpha = alpha.filter(|a| !a.is_solid());
         self
     }
 
@@ -1076,5 +1122,253 @@ mod tests {
         .with_image(Some(img));
         let buf = render_scene(vec![obj]);
         assert_eq!(px(&buf, 50, 50), WHITE);
+    }
+
+    // ---- transparency ----
+
+    fn solid_square(size: f64, t: Affine, alpha: Option<Alpha>) -> PathObj {
+        styled(Some(Paint::Solid(RED)), None, t, size).with_alpha(alpha)
+    }
+
+    /// Red at opacity `a` over white: what a pixel should be.
+    fn red_at(a: f32) -> [u8; 4] {
+        let g = (255.0 * (1.0 - a)).round() as u8;
+        [255, g, g, 255]
+    }
+
+    fn point(x: f64, y: f64) -> crate::kurbo::Point {
+        crate::kurbo::Point::new(x, y)
+    }
+
+    #[test]
+    fn flat_transparency_blends_with_what_is_behind_and_leaves_the_outside_alone() {
+        let buf = render(
+            solid_square(100.0, Affine::IDENTITY, Some(Alpha::Flat(0.5))),
+            req(),
+        );
+        assert!(
+            near(px(&buf, 50, 50), red_at(0.5), 2),
+            "{:?}",
+            px(&buf, 50, 50)
+        );
+        assert_eq!(px(&buf, 150, 150), WHITE);
+        // 0.25 opaque is lighter than 0.75 opaque.
+        let a = render(
+            solid_square(100.0, Affine::IDENTITY, Some(Alpha::Flat(0.25))),
+            req(),
+        );
+        let b = render(
+            solid_square(100.0, Affine::IDENTITY, Some(Alpha::Flat(0.75))),
+            req(),
+        );
+        assert!(px(&a, 50, 50)[1] > px(&b, 50, 50)[1]);
+    }
+
+    #[test]
+    fn fully_transparent_draws_nothing_and_solid_is_unchanged() {
+        let gone = render(
+            solid_square(100.0, Affine::IDENTITY, Some(Alpha::Flat(0.0))),
+            req(),
+        );
+        assert_eq!(px(&gone, 50, 50), WHITE);
+        // with_alpha drops a value that is solid, so the object is the same as an untouched one.
+        let o = solid_square(100.0, Affine::IDENTITY, Some(Alpha::Flat(1.0)));
+        assert!(o.alpha.is_none());
+        let plain = render(solid_square(100.0, Affine::IDENTITY, None), req());
+        let same = render(o, req());
+        assert_eq!(plain.rgba, same.rgba);
+    }
+
+    #[test]
+    fn the_stroke_does_not_show_the_fill_through_it() {
+        // A black stroke centred on the fill's edge, both at half opacity. If fill and stroke
+        // were blended one by one, the inner half of the stroke would be a mix of black over
+        // red; as one see-through object it is plain black at half opacity.
+        let stroke = StrokeSpec {
+            paint: Paint::Solid([0, 0, 0, 255]),
+            width: 20.0,
+            join: Join::Miter,
+            cap: Cap::Butt,
+            miter_limit: 4.0,
+            dash: None,
+        };
+        let obj = styled(
+            Some(Paint::Solid(RED)),
+            Some(stroke),
+            Affine::translate((50.0, 50.0)),
+            100.0,
+        )
+        .with_alpha(Some(Alpha::Flat(0.5)));
+        let buf = render(obj, req());
+        // x = 55 is inside the shape, 5 units in from its left edge at 50: under the stroke.
+        assert!(
+            near(px(&buf, 55, 100), [128, 128, 128, 255], 3),
+            "{:?}",
+            px(&buf, 55, 100)
+        );
+        // Well inside: just the fill.
+        assert!(near(px(&buf, 100, 100), red_at(0.5), 2));
+    }
+
+    #[test]
+    fn a_linear_gradient_goes_from_one_value_to_the_other_across_the_shape() {
+        let a = Alpha::Linear {
+            p0: point(0.0, 0.0),
+            p1: point(100.0, 0.0),
+            a0: 1.0,
+            a1: 0.0,
+        };
+        let buf = render(solid_square(100.0, Affine::IDENTITY, Some(a)), req());
+        assert!(
+            near(px(&buf, 2, 50), red_at(0.98), 6),
+            "{:?}",
+            px(&buf, 2, 50)
+        );
+        assert!(
+            near(px(&buf, 50, 50), red_at(0.5), 4),
+            "{:?}",
+            px(&buf, 50, 50)
+        );
+        assert!(
+            near(px(&buf, 97, 50), red_at(0.03), 6),
+            "{:?}",
+            px(&buf, 97, 50)
+        );
+        // Constant down a column.
+        assert!(near(px(&buf, 50, 5), px(&buf, 50, 95), 2));
+        // Swapped ends mirror it.
+        let b = Alpha::Linear {
+            p0: point(0.0, 0.0),
+            p1: point(100.0, 0.0),
+            a0: 0.0,
+            a1: 1.0,
+        };
+        let mirrored = render(solid_square(100.0, Affine::IDENTITY, Some(b)), req());
+        assert!(near(px(&mirrored, 2, 50), px(&buf, 97, 50), 8));
+        assert!(near(px(&mirrored, 97, 50), px(&buf, 2, 50), 8));
+    }
+
+    #[test]
+    fn a_gradient_is_laid_out_in_the_objects_own_space_so_it_turns_and_scales_with_it() {
+        let a = Alpha::Linear {
+            p0: point(0.0, 0.0),
+            p1: point(100.0, 0.0),
+            a0: 1.0,
+            a1: 0.0,
+        };
+        // Turned a quarter turn about the middle of the box at (100..200, 100..200): the
+        // solid end is now at the top and the clear end at the bottom.
+        let t = Affine::translate((150.0, 150.0))
+            * Affine::rotate(std::f64::consts::FRAC_PI_2)
+            * Affine::translate((-50.0, -50.0));
+        let buf = render(solid_square(100.0, t, Some(a)), req());
+        assert!(
+            px(&buf, 150, 105)[1] < px(&buf, 150, 195)[1],
+            "top is more solid than bottom"
+        );
+        assert!(
+            near(px(&buf, 150, 150), red_at(0.5), 6),
+            "{:?}",
+            px(&buf, 150, 150)
+        );
+        // Scaled 2x about the origin and shifted: the middle is still half way.
+        let t = Affine::scale(2.0);
+        let buf = render(solid_square(100.0, t, Some(a)), req());
+        assert!(
+            near(px(&buf, 100, 100), red_at(0.5), 6),
+            "{:?}",
+            px(&buf, 100, 100)
+        );
+        assert!(
+            near(px(&buf, 10, 100), red_at(0.95), 8),
+            "{:?}",
+            px(&buf, 10, 100)
+        );
+    }
+
+    #[test]
+    fn a_radial_gradient_follows_the_ellipse_that_fits_the_box() {
+        // A box twice as wide as it is tall: the gradient reaches its end value at the left and
+        // right edges and also at the top and bottom, so the contours are ellipses.
+        let wide = Arc::new(crate::kurbo::Rect::new(0.0, 0.0, 200.0, 100.0).to_path(0.1));
+        let a = Alpha::Radial {
+            center: point(100.0, 50.0),
+            rx: 100.0,
+            ry: 50.0,
+            a0: 1.0,
+            a1: 0.0,
+        };
+        let obj = PathObj::styled(
+            1,
+            crate::kurbo::Rect::new(-5.0, -5.0, 205.0, 105.0),
+            wide,
+            Affine::IDENTITY,
+            Some(Paint::Solid(RED)),
+            None,
+        )
+        .with_alpha(Some(a));
+        let buf = render(obj, req());
+        assert!(
+            near(px(&buf, 100, 50), red_at(1.0), 4),
+            "centre: {:?}",
+            px(&buf, 100, 50)
+        );
+        // Half way out along x and half way out along y are the same opacity.
+        let along_x = px(&buf, 150, 50);
+        let along_y = px(&buf, 100, 75);
+        assert!(near(along_x, along_y, 6), "{along_x:?} vs {along_y:?}");
+        assert!(near(along_x, red_at(0.5), 8), "{along_x:?}");
+        // Near the edges it is almost clear.
+        assert!(px(&buf, 197, 50)[1] > 235, "{:?}", px(&buf, 197, 50));
+        assert!(px(&buf, 100, 97)[1] > 235, "{:?}", px(&buf, 100, 97));
+    }
+
+    #[test]
+    fn a_degenerate_radial_draws_nothing_instead_of_failing() {
+        let a = Alpha::Radial {
+            center: point(50.0, 50.0),
+            rx: 0.0,
+            ry: 10.0,
+            a0: 1.0,
+            a1: 0.0,
+        };
+        let buf = render(solid_square(100.0, Affine::IDENTITY, Some(a)), req());
+        assert_eq!(px(&buf, 50, 50), WHITE);
+    }
+
+    #[test]
+    fn transparency_works_on_a_layer_and_at_a_tile_offset() {
+        // On a transparent layer the result keeps its alpha instead of blending with white.
+        let a = Alpha::Flat(0.5);
+        let buf = render(
+            solid_square(100.0, Affine::IDENTITY, Some(a)),
+            req().as_layer(),
+        );
+        let p = px(&buf, 50, 50);
+        assert!(p[3] > 120 && p[3] < 136, "{p:?}");
+        // A gradient is placed by world position, not by tile: render the tile to the right of
+        // the origin one and compare a point that lies in both coordinate systems.
+        let g = Alpha::Linear {
+            p0: point(0.0, 0.0),
+            p1: point(400.0, 0.0),
+            a0: 1.0,
+            a1: 0.0,
+        };
+        let obj = || solid_square(400.0, Affine::IDENTITY, Some(g));
+        let second = TileRequest::new(
+            TileKey {
+                zoom_level: 0,
+                x: 1,
+                y: 0,
+            },
+            1.0,
+        );
+        let buf = render(obj(), second);
+        // World x = 300 is local x 44 of the second tile: three quarters of the way across.
+        assert!(
+            near(px(&buf, 44, 50), red_at(0.25), 8),
+            "{:?}",
+            px(&buf, 44, 50)
+        );
     }
 }

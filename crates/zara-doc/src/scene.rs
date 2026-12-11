@@ -3,9 +3,58 @@ use std::sync::Arc;
 
 use kurbo::BezPath;
 
-use zara_render::{Cap, Join, Paint as RPaint, PathObj, Scene, Stop, StrokeSpec};
+use kurbo::{Point, Shape, Vec2};
+use zara_render::{Alpha, Cap, Join, Paint as RPaint, PathObj, Scene, Stop, StrokeSpec};
 
-use crate::{Cap as DCap, Document, Join as DJoin, Kind, ObjId, Paint, Stroke};
+use crate::{Cap as DCap, Document, Join as DJoin, Kind, ObjId, Paint, Stroke, Transparency};
+
+/// A shape's transparency laid over `local`, its own box, as the renderer wants it (opacity, in
+/// local space). `None` if it would look the same as solid.
+///
+/// A linear gradient runs through the middle of the box at `angle` and is sized so its ends
+/// touch the box's far corners, so the full start and end values show at the corners. A radial
+/// one is the ellipse that fits the box.
+pub fn resolve_transparency(t: Transparency, local: kurbo::Rect) -> Option<Alpha> {
+    let t = t.sanitized();
+    if t.is_solid() {
+        return None;
+    }
+    let opacity = |v: f64| (1.0 - v) as f32;
+    let centre = local.center();
+    match t {
+        Transparency::None => None,
+        Transparency::Flat { value } => Some(Alpha::Flat(opacity(value))),
+        Transparency::Linear { start, end, angle } => {
+            let a = angle.to_radians();
+            let dir = Vec2::new(a.cos(), a.sin());
+            let half = 0.5 * (local.width() * dir.x.abs() + local.height() * dir.y.abs());
+            // A box with no extent along the line has nothing to spread a gradient over; use
+            // the average so it still looks plausible.
+            if half <= 1e-9 {
+                return Some(Alpha::Flat(opacity((start + end) * 0.5)));
+            }
+            Some(Alpha::Linear {
+                p0: centre - dir * half,
+                p1: centre + dir * half,
+                a0: opacity(start),
+                a1: opacity(end),
+            })
+        }
+        Transparency::Radial { start, end } => {
+            let (rx, ry) = (local.width() * 0.5, local.height() * 0.5);
+            if rx <= 1e-9 || ry <= 1e-9 {
+                return Some(Alpha::Flat(opacity((start + end) * 0.5)));
+            }
+            Some(Alpha::Radial {
+                center: Point::new(centre.x, centre.y),
+                rx,
+                ry,
+                a0: opacity(start),
+                a1: opacity(end),
+            })
+        }
+    }
+}
 
 fn paint(p: &Paint) -> RPaint {
     let stops = |s: &[crate::GradientStop]| -> Vec<Stop> {
@@ -109,17 +158,21 @@ fn scene_object_cached(doc: &Document, id: ObjId, cache: &mut ClipCache) -> Opti
         return None;
     }
     let clips = n.parent.and_then(|p| clips_for(doc, p, cache));
+    let local = n.kind.local_path()?;
+    // The box the gradients are laid over is the shape's own, without its stroke.
+    let alpha = resolve_transparency(n.style.transparency, local.bounding_box());
     Some(
         PathObj::styled(
             id.0,
             doc.bounds_of(id)?,
-            Arc::new(n.kind.local_path()?),
+            Arc::new(local),
             doc.world_transform(id)?,
             n.style.fill.as_ref().map(paint),
             n.style.stroke.as_ref().map(stroke),
         )
         .with_clips(clips)
-        .with_image(image),
+        .with_image(image)
+        .with_alpha(alpha),
     )
 }
 

@@ -228,3 +228,220 @@ fn it_follows_a_shape_through_break_boolean_and_copy_paste() {
     let (pasted, _) = ed.paste_clip(&clip, layer, Vec2::new(5.0, 5.0)).unwrap();
     assert_eq!(tr(&ed, pasted[0]), t);
 }
+
+// ---- from document to renderer ----
+
+mod scene {
+    use kurbo::{Affine, Point, Rect};
+    use zara_doc::*;
+    use zara_render::{
+        Alpha, Generation, Renderer, Scene, TileBuf, TileKey, TileRequest, VelloCpuRenderer,
+    };
+
+    fn pt(a: Alpha) -> (Point, Point, f32, f32) {
+        match a {
+            Alpha::Linear { p0, p1, a0, a1 } => (p0, p1, a0, a1),
+            other => panic!("expected linear, got {other:?}"),
+        }
+    }
+
+    fn close(a: Point, x: f64, y: f64) -> bool {
+        (a.x - x).abs() < 1e-9 && (a.y - y).abs() < 1e-9
+    }
+
+    #[test]
+    fn solid_and_none_resolve_to_nothing() {
+        let r = Rect::new(0.0, 0.0, 100.0, 50.0);
+        assert!(resolve_transparency(Transparency::None, r).is_none());
+        assert!(resolve_transparency(Transparency::Flat { value: 0.0 }, r).is_none());
+        assert!(resolve_transparency(
+            Transparency::Linear {
+                start: 0.0,
+                end: 0.0,
+                angle: 5.0
+            },
+            r
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn flat_turns_transparency_into_opacity() {
+        let r = Rect::new(0.0, 0.0, 10.0, 10.0);
+        assert_eq!(
+            resolve_transparency(Transparency::Flat { value: 0.25 }, r),
+            Some(Alpha::Flat(0.75))
+        );
+        assert_eq!(
+            resolve_transparency(Transparency::Flat { value: 1.0 }, r),
+            Some(Alpha::Flat(0.0))
+        );
+    }
+
+    #[test]
+    fn a_linear_gradient_spans_the_box_along_its_angle() {
+        let r = Rect::new(10.0, 20.0, 110.0, 70.0); // 100 x 50, middle at (60, 45)
+        let t = |angle| Transparency::Linear {
+            start: 0.2,
+            end: 0.8,
+            angle,
+        };
+        // Left to right: from the left edge to the right edge through the middle.
+        let (p0, p1, a0, a1) = pt(resolve_transparency(t(0.0), r).unwrap());
+        assert!(
+            close(p0, 10.0, 45.0) && close(p1, 110.0, 45.0),
+            "{p0:?} {p1:?}"
+        );
+        assert!(
+            (a0 - 0.8).abs() < 1e-6 && (a1 - 0.2).abs() < 1e-6,
+            "opacity is one minus transparency"
+        );
+        // Top to bottom.
+        let (p0, p1, ..) = pt(resolve_transparency(t(90.0), r).unwrap());
+        assert!(
+            close(p0, 60.0, 20.0) && close(p1, 60.0, 70.0),
+            "{p0:?} {p1:?}"
+        );
+        // Diagonal: long enough that the far corners get the full start and end values.
+        let (p0, p1, ..) = pt(resolve_transparency(t(45.0), r).unwrap());
+        let d = (p1 - p0).hypot();
+        let half = 0.5 * (100.0 + 50.0) * std::f64::consts::FRAC_1_SQRT_2;
+        assert!((d - 2.0 * half).abs() < 1e-9, "{d}");
+        assert!(close(
+            Point::new((p0.x + p1.x) / 2.0, (p0.y + p1.y) / 2.0),
+            60.0,
+            45.0
+        ));
+        // A swap reverses the direction of the values, not the line's place.
+        let s = resolve_transparency(t(0.0).swapped(), r).unwrap();
+        let (_, _, b0, b1) = pt(s);
+        assert!((b0 - 0.2).abs() < 1e-6 && (b1 - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_radial_gradient_is_the_ellipse_that_fits_the_box() {
+        let r = Rect::new(0.0, 0.0, 200.0, 80.0);
+        match resolve_transparency(
+            Transparency::Radial {
+                start: 0.0,
+                end: 1.0,
+            },
+            r,
+        )
+        .unwrap()
+        {
+            Alpha::Radial {
+                center,
+                rx,
+                ry,
+                a0,
+                a1,
+            } => {
+                assert!(close(center, 100.0, 40.0));
+                assert_eq!((rx, ry), (100.0, 40.0));
+                assert_eq!((a0, a1), (1.0, 0.0));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_box_with_no_extent_falls_back_to_the_average_instead_of_breaking() {
+        let line = Rect::new(0.0, 0.0, 100.0, 0.0);
+        let radial = resolve_transparency(
+            Transparency::Radial {
+                start: 0.0,
+                end: 1.0,
+            },
+            line,
+        );
+        assert_eq!(radial, Some(Alpha::Flat(0.5)));
+        let vertical = resolve_transparency(
+            Transparency::Linear {
+                start: 0.0,
+                end: 1.0,
+                angle: 90.0,
+            },
+            line,
+        );
+        assert_eq!(vertical, Some(Alpha::Flat(0.5)));
+    }
+
+    fn render(ed: &Editor, x: i32, y: i32) -> Vec<u8> {
+        let scene: Scene = build_scene(&ed.doc);
+        let g = Generation::new();
+        let mut buf = TileBuf::new();
+        let req = TileRequest::new(
+            TileKey {
+                zoom_level: 0,
+                x,
+                y,
+            },
+            1.0,
+        );
+        VelloCpuRenderer::new()
+            .render_tile(&scene, &req, &g.token(), &mut buf)
+            .unwrap();
+        buf.rgba
+    }
+
+    fn px(rgba: &[u8], x: usize, y: usize) -> [u8; 4] {
+        let i = (y * 256 + x) * 4;
+        rgba[i..i + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn a_gradient_turns_and_scales_with_the_group_the_shape_is_in() {
+        let mut ed = Editor::new();
+        let layer = ed.doc.roots()[0];
+        // A group turned a quarter turn and scaled 2x about the point (150, 150).
+        let gid = ed.doc.alloc_id();
+        let t = Affine::translate((150.0, 150.0))
+            * Affine::rotate(std::f64::consts::FRAC_PI_2)
+            * Affine::scale(2.0)
+            * Affine::translate((-25.0, -25.0));
+        ed.exec(Command::Add {
+            parent: Some(layer),
+            index: 0,
+            subtree: SubTree::single(
+                Node::new(gid, Kind::Group { children: vec![] }).with_transform(t),
+            ),
+        })
+        .unwrap();
+        // A 50x50 red square, fully solid at its left edge and clear at its right edge.
+        let id = ed.doc.alloc_id();
+        let style = Style {
+            transparency: Transparency::Linear {
+                start: 0.0,
+                end: 1.0,
+                angle: 0.0,
+            },
+            ..Style::fill([255, 0, 0, 255])
+        };
+        ed.exec(Command::Add {
+            parent: Some(gid),
+            index: 0,
+            subtree: SubTree::single(
+                Node::new(
+                    id,
+                    Kind::Rect {
+                        w: 50.0,
+                        h: 50.0,
+                        radius: 0.0,
+                    },
+                )
+                .with_style(style),
+            ),
+        })
+        .unwrap();
+        let rgba = render(&ed, 0, 0);
+        // The square now covers (100..200, 100..200). Its left edge points up: the top is red,
+        // the bottom is clear, the middle is half way.
+        let top = px(&rgba, 150, 105);
+        let mid = px(&rgba, 150, 150);
+        let bottom = px(&rgba, 150, 195);
+        assert!(top[1] < 40, "{top:?}");
+        assert!(bottom[1] > 215, "{bottom:?}");
+        assert!((mid[1] as i32 - 128).abs() < 14, "{mid:?}");
+    }
+}

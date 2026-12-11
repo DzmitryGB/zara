@@ -3,7 +3,7 @@
 //! Usage: zara-bench [--paths N] [--frames N] [--budget-ms F] [--threads N]
 //!                   [--backend vello_cpu|reference] [--shape ellipse|rect]
 //!                   [--mode cold|pan|zoom|drag] [--drag-count N]
-//!                   [--style plain|gradient|outline|rich]
+//!                   [--style plain|gradient|outline|rich|flat-fade|linear-fade|radial-fade]
 //!
 //! `cold` renders the whole viewport from an empty cache every frame (worst
 //! case, like a zoom change). `pan` keeps the cache and only renders newly
@@ -22,7 +22,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use zara_render::synth::{enrich, random_scene, region_scene};
+use zara_render::synth::{enrich, random_scene, region_scene, see_through, Fade};
 use zara_render::{
     Generation, Rect, ReferenceRenderer, Renderer, TileCache, TileKey, TilePool, TileRequest,
     VelloCpuRenderer, TILE_SIZE,
@@ -107,21 +107,35 @@ fn main() {
 
     let ellipses = str_arg("--shape", "ellipse") == "ellipse";
     let style_name = str_arg("--style", "plain");
+    let fade = match style_name.as_str() {
+        "flat-fade" => Some(Fade::Flat),
+        "linear-fade" => Some(Fade::Linear),
+        "radial-fade" => Some(Fade::Radial),
+        _ => None,
+    };
     let (gradient, outline) = match style_name.as_str() {
         "plain" => (false, false),
         "gradient" => (true, false),
         "outline" => (false, true),
         "rich" => (true, true),
+        _ if fade.is_some() => (false, false),
         other => {
-            eprintln!("unknown style {other:?} (use plain, gradient, outline or rich)");
+            eprintln!(
+                "unknown style {other:?} (use plain, gradient, outline, rich, flat-fade, \
+                 linear-fade or radial-fade)"
+            );
             std::process::exit(2);
         }
     };
     let style = |s| {
-        if gradient || outline {
+        let s = if gradient || outline {
             enrich(s, gradient, outline)
         } else {
             s
+        };
+        match fade {
+            Some(f) => see_through(s, f),
+            None => s,
         }
     };
     let scene = Arc::new(style(random_scene(paths, ellipses, WORLD_W, WORLD_H)));

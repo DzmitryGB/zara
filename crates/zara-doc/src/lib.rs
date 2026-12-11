@@ -34,7 +34,7 @@ pub use layers::LayerInfo;
 pub use model::{
     Cap, Dash, GradientStop, Join, Kind, Node, ObjId, Paint, Stroke, Style, Transparency,
 };
-pub use scene::{build_scene, scene_object};
+pub use scene::{build_scene, resolve_transparency, scene_object};
 pub use selection::{PressAction, RectMode, Selection};
 
 pub use kurbo;
