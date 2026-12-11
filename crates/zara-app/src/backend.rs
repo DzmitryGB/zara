@@ -2361,7 +2361,27 @@ impl qobject::Backend {
             .radius_target()
             .zip(self.editor.as_ref())
             .and_then(|(id, ed)| handles::radius_handle(&ed.doc, id, RADIUS_GAP_PX, scale));
-        handle.is_some_and(|h| (h.pos - Point::new(x, y)).hypot() * scale <= RADIUS_TOL_PX)
+        let p = Point::new(x, y);
+        let Some(h) = handle else {
+            return false;
+        };
+        let d = (h.pos - p).hypot();
+        if d * scale > RADIUS_TOL_PX {
+            return false;
+        }
+        // Where the two handles are close (a large radius on a near-square rectangle puts this
+        // one beside the top-middle scale handle), the click belongs to whichever centre is nearer.
+        let nearest_scale = self
+            .editor
+            .as_ref()
+            .and_then(|ed| self.selection.bounds(&ed.doc))
+            .map(|b| {
+                (0..8u8)
+                    .map(|i| (handles::handle_point(b, Handle::Scale(i), 0.0) - p).hypot())
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .unwrap_or(f64::INFINITY);
+        d <= nearest_scale
     }
 
     pub fn radius_begin(mut self: Pin<&mut Self>) {

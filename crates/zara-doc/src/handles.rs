@@ -172,7 +172,7 @@ pub fn transformed_corners(b: Rect, xf: Affine) -> [Point; 4] {
     .map(|p| xf * p)
 }
 
-/// The handle that sets a rectangle's corner radius: a point just inside the rectangle's top
+/// The handle that sets a rectangle's corner radius: a point on the rectangle's top
 /// edge, a fixed distance beyond where the corner arc ends, so it never sits on a scale handle
 /// (not at radius 0, not at the largest radius). Dragging it along the edge changes the
 /// radius, as in PowerPoint and Xara.
@@ -186,8 +186,8 @@ pub struct RadiusHandle {
     pub max: f64,
 }
 
-/// How far inside the top edge the handle is drawn, in screen pixels.
-const INSET_PX: f64 = 10.0;
+/// How far inside the top edge the handle is drawn, in screen pixels: none, it sits on the line.
+const INSET_PX: f64 = 0.0;
 
 /// A rectangle needs this many screen pixels in each direction before it shows a radius
 /// handle (a smaller one is too cramped to grab it apart from the scale handles).

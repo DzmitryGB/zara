@@ -24,20 +24,20 @@ fn near(a: Point, b: Point) -> bool {
 }
 
 #[test]
-fn the_handle_sits_just_inside_the_top_edge_a_fixed_screen_gap_past_the_arc() {
+fn the_handle_sits_on_the_top_edge_a_fixed_screen_gap_past_the_arc() {
     let mut ed = Editor::new();
     let id = rect(&mut ed, 200.0, 100.0, 12.0);
     // At scale 1 the gap is 16 world units; at scale 2 it is 8, so it stays 16 px on screen.
     let h1 = radius_handle(&ed.doc, id, GAP, 1.0).unwrap();
-    assert!(near(h1.pos, Point::new(12.0 + 16.0, 10.0)), "{:?}", h1.pos);
+    assert!(near(h1.pos, Point::new(12.0 + 16.0, 0.0)), "{:?}", h1.pos);
     assert_eq!((h1.radius, h1.max), (12.0, 50.0));
     let h2 = radius_handle(&ed.doc, id, GAP, 2.0).unwrap();
-    assert!(near(h2.pos, Point::new(12.0 + 8.0, 5.0)), "{:?}", h2.pos);
+    assert!(near(h2.pos, Point::new(12.0 + 8.0, 0.0)), "{:?}", h2.pos);
     // At radius 0 it is off the corner, clear of the corner's scale handle.
     let flat = rect(&mut ed, 200.0, 100.0, 0.0);
     assert!(near(
         radius_handle(&ed.doc, flat, GAP, 1.0).unwrap().pos,
-        Point::new(16.0, 10.0)
+        Point::new(16.0, 0.0)
     ));
 }
 
@@ -49,17 +49,13 @@ fn it_follows_translation_rotation_and_scale() {
     let t = Affine::translate((50.0, 30.0)) * Affine::scale(2.0);
     ed.exec(Command::SetTransform { id, transform: t }).unwrap();
     let h = radius_handle(&ed.doc, id, GAP, 1.0).unwrap();
-    // Local x = 10 + 16/2 = 18, so world x = 50 + 36; local y = 10/2 = 5, so world y = 30 + 10.
-    assert!(near(h.pos, Point::new(86.0, 40.0)), "{:?}", h.pos);
+    // Local x = 10 + 16/2 = 18, so world x = 50 + 36; it is on the top edge, so world y = 30.
+    assert!(near(h.pos, Point::new(86.0, 30.0)), "{:?}", h.pos);
     // Turned a quarter: the top edge now runs down the screen.
     let t = Affine::translate((100.0, 0.0)) * Affine::rotate(std::f64::consts::FRAC_PI_2);
     ed.exec(Command::SetTransform { id, transform: t }).unwrap();
     let h = radius_handle(&ed.doc, id, GAP, 1.0).unwrap();
-    assert!(
-        near(h.pos, Point::new(100.0 - 10.0, 10.0 + 16.0)),
-        "{:?}",
-        h.pos
-    );
+    assert!(near(h.pos, Point::new(100.0, 10.0 + 16.0)), "{:?}", h.pos);
 }
 
 #[test]
