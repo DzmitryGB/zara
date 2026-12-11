@@ -7,6 +7,8 @@
 //!
 //! Layout is cached per (text, style, width), so asking again for an unchanged object is cheap.
 
+pub mod edit;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
