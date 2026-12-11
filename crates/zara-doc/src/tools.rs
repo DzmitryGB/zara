@@ -161,6 +161,27 @@ pub fn drag_line(a: Point, b: Point, o: ShapeOpts) -> (Point, Point) {
     }
 }
 
+/// The largest corner radius a `w` x `h` rectangle can have: half its shorter side, so the
+/// corners never overlap. Negative or non-finite requests become 0.
+pub fn clamp_radius(radius: f64, w: f64, h: f64) -> f64 {
+    if !radius.is_finite() || radius <= 0.0 {
+        return 0.0;
+    }
+    radius.min(w.min(h) * 0.5)
+}
+
+/// Round the corners of a new rectangle (clamped, see `clamp_radius`). Other shapes pass
+/// through unchanged.
+pub fn with_corner_radius(mut shape: NewShape, radius: f64) -> NewShape {
+    if let Kind::Rect {
+        w, h, radius: r, ..
+    } = &mut shape.kind
+    {
+        *r = clamp_radius(radius, *w, *h);
+    }
+    shape
+}
+
 /// New text with its top-left corner at `at`, filled with the default text colour. `width`
 /// makes it area text that wraps there; `None` makes point text.
 pub fn text_shape(
@@ -186,7 +207,52 @@ pub fn text_shape(
 /// The colour new text is filled with.
 pub const DEFAULT_TEXT: [u8; 4] = [34, 34, 34, 255];
 
+/// Merge key of the run of edits made by dragging a corner-radius control.
+const RADIUS_RUN: u64 = 0x5241_4449;
+
 impl Editor {
+    /// Set the corner radius of every rectangle among the selected shapes (clamped per
+    /// rectangle to half its shorter side). Others are skipped. A run of calls is one undo
+    /// step, so dragging a spin box undoes in one go. Returns the area to repaint, `None` if
+    /// nothing changed, and `NothingToDo` if no rectangle was selected.
+    pub fn set_corner_radius(
+        &mut self,
+        ids: &[ObjId],
+        radius: f64,
+    ) -> Result<Option<Rect>, DocError> {
+        let (_, leaves) = crate::pathops::selected_shapes(&self.doc, ids)?;
+        let mut any = false;
+        let mut cmds = Vec::new();
+        for id in leaves {
+            if let Some(Node {
+                kind: Kind::Rect { w, h, radius: old },
+                ..
+            }) = self.doc.node(id)
+            {
+                any = true;
+                let new = clamp_radius(radius, *w, *h);
+                if (new - old).abs() > 1e-9 {
+                    cmds.push(Command::SetKind {
+                        id,
+                        kind: Kind::Rect {
+                            w: *w,
+                            h: *h,
+                            radius: new,
+                        },
+                    });
+                }
+            }
+        }
+        if !any {
+            return Err(DocError::NothingToDo);
+        }
+        match cmds.len() {
+            0 => Ok(None),
+            1 => self.exec_merging(cmds.pop().expect("one command"), RADIUS_RUN),
+            _ => self.exec_merging(Command::Batch(cmds), RADIUS_RUN),
+        }
+    }
+
     /// Add `shape` on top of `parent` as one undo step. Returns the new object's id and
     /// the area to repaint.
     pub fn add_shape(
