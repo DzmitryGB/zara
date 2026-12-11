@@ -10,6 +10,7 @@ mod doc;
 mod file;
 pub mod fillrule;
 pub mod geom;
+mod group;
 pub mod handles;
 mod image;
 mod layers;
