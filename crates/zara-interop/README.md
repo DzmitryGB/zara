@@ -74,6 +74,27 @@ inch), so `dpi / 96` is the scale; the density is stored in the file (pHYs).
   120k to 1M drawn pixels differ, all anti-aliasing), an area equals the same region of the
   full export pixel for pixel, translucent art over a transparent or coloured background,
   hidden objects excluded, and refused requests write nothing.
+- **Text** is drawn from the same glyph outlines as the canvas, so letters, ligatures and
+  kerning are exactly what you see.
+
+## Text in exports
+
+Text is a document object (`Kind::Text`: the string, a style and an optional wrap width), laid
+out by `zara-text`. How each format gets it:
+
+| Format | What is written |
+|---|---|
+| SVG | **Live text**: a group carrying the font family (with a `sans-serif` fallback), size, weight, italic, letter spacing and the fill, holding one `<text>` per laid-out line at the x and baseline the layout gave it. Line breaks, wrapping and alignment therefore come out the same in any viewer that has the font. Names, quotes and `<`, `&` are escaped. Blank lines are skipped. |
+| PNG | Glyph outlines, drawn by the canvas renderer. |
+| PDF | Glyph outlines as vector paths, so no font is embedded and none can go missing; it stays sharp at any zoom. The text is not selectable or searchable in the PDF. |
+| Convert to Path | The outlines become an ordinary path (one undo step); the string is gone. |
+
+Tested: the live SVG text read by resvg (system fonts) differs from our render in none of
+about 12,000 drawn pixels across single lines, several lines, centred and wrapped text; the
+PDF read by poppler differs in 17 of 12,155 at 96 dpi and 14 of 95,372 at 288 dpi (ligatures,
+kerning, umlauts and Japanese included) and `pdffonts` lists no fonts; and text survives an
+SVG round trip with the same letters. A viewer without the font substitutes another one, so
+SVG text can differ there; use Convert to Path first for a file that must look identical.
 
 ## PDF export
 
@@ -86,7 +107,7 @@ canvas and the PNG export, so paint order, transforms, gradients and strokes mat
   exactly 1 inch. PDF pages top out at 200 inches a side (`PdfError::TooLarge`).
 - **Drawn as vectors:** fills and strokes (width, joins, caps, miter limit, dashes), solid
   colours with alpha, linear and radial gradients (with their own transform and per-stop
-  alpha). Text is already outlines, so no fonts are embedded. Title and creator are set.
+  alpha). Text is exported as outlines (see "Text in exports"), so no fonts are embedded. Title and creator are set.
 - **Not yet:** spread methods other than pad (they come in as pad), multiple
   pages or artboards, PDF/A or PDF/X conformance, CMYK.
 - **Speed:** 20,000 stroked shapes take about 0.17 s and give a 447 KB file.

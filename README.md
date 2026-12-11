@@ -128,8 +128,8 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0â
 
 - [x] Point text and area text laid out with parley, with font selection via fontique
 - [x] On-canvas text editing: caret, selection, basic styling
-- [ ] Convert text to outlines
-- [ ] Text in SVG and PDF export
+- [x] Convert text to outlines
+- [x] Text in SVG and PDF export (live text in SVG, outlines in PNG and PDF)
 
 **Accept when:** Latin text with ligatures and kerning edits smoothly, and it exports either as live text or as outlines.
 
