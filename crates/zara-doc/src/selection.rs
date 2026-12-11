@@ -184,6 +184,59 @@ impl Document {
         self.transform_command(ids, Affine::translate((dx, dy)))
     }
 
+    /// The size of what `ids` draw, without any stroke: the union of their shapes' outlines in
+    /// world space. This is the box a typed width and height refer to. (Curves are measured
+    /// exactly, not by their control points, so the number is the visible size.)
+    pub fn geometry_bounds(&self, ids: &[ObjId]) -> Option<Rect> {
+        let mut out: Option<Rect> = None;
+        for id in ids {
+            for leaf in self.subtree_ids(*id) {
+                let Some(n) = self.node(leaf) else { continue };
+                let Some(world) = self.world_transform(leaf) else {
+                    continue;
+                };
+                let r = match &n.kind {
+                    Kind::Path(p) => {
+                        let mut p = p.clone();
+                        p.apply_affine(world);
+                        kurbo::Shape::bounding_box(&p)
+                    }
+                    k => match k.local_bounds() {
+                        Some(b) => crate::model::transform_rect(world, b),
+                        None => continue,
+                    },
+                };
+                out = Some(out.map_or(r, |o| o.union(r)));
+            }
+        }
+        out
+    }
+
+    /// One undoable step that resizes `ids` so their geometry is `w` by `h` (see
+    /// `geometry_bounds`), keeping the top-left corner where it is. A side that is currently
+    /// flat (zero size) can't be stretched and keeps its size. Rectangles and ellipses keep
+    /// their corner radius and stroke width, as with the scale handles. `None` when nothing
+    /// would change or the size isn't a positive number.
+    pub fn resize_command(&self, ids: &[ObjId], w: f64, h: f64) -> Option<Command> {
+        if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+            return None;
+        }
+        let b = self.geometry_bounds(ids)?;
+        let sx = if b.width() > 1e-9 { w / b.width() } else { 1.0 };
+        let sy = if b.height() > 1e-9 {
+            h / b.height()
+        } else {
+            1.0
+        };
+        if (sx - 1.0).abs() < 1e-12 && (sy - 1.0).abs() < 1e-12 {
+            return None;
+        }
+        let xf = Affine::translate((b.x0, b.y0))
+            * Affine::scale_non_uniform(sx, sy)
+            * Affine::translate((-b.x0, -b.y0));
+        Some(self.transform_command(ids, xf))
+    }
+
     /// One undoable step that applies the world-space affine `xf` to each of `ids`
     /// (scale, rotate, skew, move...). Because each transform is relative to its
     /// parent, `xf` is conjugated by the parent's world transform, so a selection
