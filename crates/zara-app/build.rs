@@ -8,6 +8,7 @@ fn main() {
             "qml/ColorPicker.qml",
             "qml/Section.qml",
             "qml/SidePanel.qml",
+            "qml/Toolbar.qml",
         ]))
         .qt_module("Quick")
         .qt_module("Qml")

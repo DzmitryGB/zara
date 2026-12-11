@@ -1,4 +1,5 @@
 import QtQuick
+import QtCore
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
@@ -15,6 +16,15 @@ ApplicationWindow {
     color: "#e0e0e0"
 
     // The active tool: -1 select, 0 rectangle, 1 ellipse, 2 line, 3 hand, 4 zoom, 5 pen, 6 node, 7 text.
+    // Interface settings, kept between sessions (and, for tests, under XDG_CONFIG_HOME).
+    Settings {
+        id: ui
+        category: "ui"
+        // Where the tool dock floats: "left" (the default), "right", "top" or "bottom".
+        property string toolbarSide: "left"
+    }
+    // True while the toolbars and panels are hidden (Tab).
+    property bool chromeHidden: false
     property int activeTool: -1
     // Delete removes the selected objects, except while the node tool has an anchor selected
     // (it removes that) or the pen has a path half drawn (Backspace removes its last anchor).
@@ -469,6 +479,11 @@ ApplicationWindow {
     Action { id: actFit; text: "&Fit All"; shortcut: "Ctrl+0"; onTriggered: root.fitAll() }
     Action { id: actActual; text: "&Actual Size"; shortcut: "Ctrl+1"; onTriggered: root.actualSize() }
     Action { id: actZoomSel; text: "Zoom to &Selection"; shortcut: "Ctrl+2"; enabled: backend.selectionCount > 0; onTriggered: root.zoomSelection() }
+    ActionGroup { id: sideGroup }
+    Action { id: actSideLeft; text: "&Left"; checkable: true; ActionGroup.group: sideGroup; checked: ui.toolbarSide === "left"; onTriggered: ui.toolbarSide = "left" }
+    Action { id: actSideRight; text: "&Right"; checkable: true; ActionGroup.group: sideGroup; checked: ui.toolbarSide === "right"; onTriggered: ui.toolbarSide = "right" }
+    Action { id: actSideTop; text: "&Top"; checkable: true; ActionGroup.group: sideGroup; checked: ui.toolbarSide === "top"; onTriggered: ui.toolbarSide = "top" }
+    Action { id: actSideBottom; text: "&Bottom"; checkable: true; ActionGroup.group: sideGroup; checked: ui.toolbarSide === "bottom"; onTriggered: ui.toolbarSide = "bottom" }
     Action { id: actGrid; text: "Snap to &Grid"; shortcut: "G"; checkable: true; checked: backend.snapGrid; onTriggered: backend.snapGrid = checked }
     Action { id: actObjSnap; text: "Snap to &Objects"; shortcut: "S"; checkable: true; checked: backend.snapObjects; onTriggered: backend.snapObjects = checked }
 
@@ -539,6 +554,14 @@ ApplicationWindow {
             MenuSeparator {}
             MenuItem { action: actGrid }
             MenuItem { action: actObjSnap }
+            MenuSeparator {}
+            Menu {
+                title: "&Toolbar position"
+                MenuItem { action: actSideLeft }
+                MenuItem { action: actSideRight }
+                MenuItem { action: actSideTop }
+                MenuItem { action: actSideBottom }
+            }
         }
     }
 
@@ -1321,6 +1344,16 @@ ApplicationWindow {
             }
         }
 
+        // The tool dock floats over the canvas (it never resizes it).
+        Toolbar {
+            id: dock
+            z: 20
+            side: ui.toolbarSide
+            current: root.activeTool
+            shown: !root.chromeHidden
+            onPicked: (t) => { root.activeTool = t; tool.forceActiveFocus() }
+        }
+
         // Rubber band.
         Rectangle {
             visible: (tool.mode === 0 || tool.mode === 5) && tool.dragging
@@ -1335,32 +1368,6 @@ ApplicationWindow {
         }
     }
 
-    // Tool bar.
-    Row {
-        anchors { left: parent.left; top: parent.top; margins: 8 }
-        spacing: 4
-        z: 10
-        Repeater {
-            model: [
-                { name: "Select", tool: -1, key: "V" },
-                { name: "Rectangle", tool: 0, key: "R" },
-                { name: "Ellipse", tool: 1, key: "E" },
-                { name: "Line", tool: 2, key: "L" },
-                { name: "Pen", tool: 5, key: "P" },
-                { name: "Node", tool: 6, key: "A" },
-                { name: "Text", tool: 7, key: "T" },
-                { name: "Hand", tool: 3, key: "H" },
-                { name: "Zoom", tool: 4, key: "Z" }
-            ]
-            delegate: Button {
-                required property var modelData
-                text: modelData.name + " (" + modelData.key + ")"
-                checkable: true
-                checked: root.activeTool === modelData.tool
-                onClicked: root.activeTool = modelData.tool
-            }
-        }
-    }
     Row {
         anchors { right: canvas.right; top: parent.top; margins: 8 }
         spacing: 4
@@ -2299,6 +2306,72 @@ ApplicationWindow {
                 stage++
             }
         }
+        // The tool dock, with real mouse events: every button, a click on the pill's own background (which
+        // must not draw), hover growth, and the four placements, each with a frame saved. The setting is
+        // left on "bottom" so a second run can show that it was kept.
+        function dockScript() {
+            if (!idle()) return
+            var tl = canvas.width, th = canvas.height
+            function log(what) {
+                console.log("dockcheck " + what + ": tool=" + root.activeTool + " side=" + ui.toolbarSide + " objects=" + backend.objectCount
+                            + " dock=(" + Math.round(dock.x) + "," + Math.round(dock.y) + " " + Math.round(dock.width) + "x" + Math.round(dock.height) + ")"
+                            + " canvas=" + Math.round(canvas.width) + "x" + Math.round(canvas.height))
+            }
+            function find(item, name) {
+                if (item.objectName === name) return item
+                for (var i = 0; i < item.children.length; ++i) { var r = find(item.children[i], name); if (r) return r }
+                return null
+            }
+            function clickTool(t) { var b = find(dock, "tool" + t); tc.mouseClick(b, b.width / 2, b.height / 2, Qt.LeftButton, Qt.NoModifier) }
+            function drag(x0, y0, x1, y1) {
+                tc.mousePress(tool, x0, y0, Qt.LeftButton, Qt.NoModifier)
+                for (var i = 1; i <= 10; i++)
+                    tc.mouseMove(tool, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10, 0, Qt.LeftButton)
+                tc.mouseRelease(tool, x1, y1, Qt.LeftButton, Qt.NoModifier)
+            }
+            var order = [-1, 0, 1, 2, 5, 6, 7, 3, 4]
+            var steps = [
+                function() { tc = Qt.createQmlObject('import QtQuick; import QtTest; TestCase { when: false }', root, "tc")
+                             backend.newDocument(); log("start (side as kept from any earlier run)") },
+                // Hover with moves only (no clicks yet): onto Line, then onto Pen, then well away.
+                function() { var b = find(dock, "tool2"); tc.mouseMove(b, b.width / 2, b.height / 2) },
+                function() { },
+                function() { var g = []; for (var i = 0; i < order.length; i++) g.push(order[i] + "=" + find(dock, "tool" + order[i]).grow.toFixed(2))
+                             console.log("dockcheck pointer on Line: " + g.join(" ") + " (expect only 2=1.16)") },
+                function() { var b = find(dock, "tool5"); tc.mouseMove(b, b.width / 2, b.height / 2) },
+                function() { },
+                function() { var g = []; for (var i = 0; i < order.length; i++) g.push(order[i] + "=" + find(dock, "tool" + order[i]).grow.toFixed(2))
+                             console.log("dockcheck pointer moved on to Pen: " + g.join(" ") + " (expect only 5=1.16)") },
+                function() { tc.mouseMove(canvas, tl * 0.6, th * 0.5) },
+                function() { },
+                function() { var g = []; for (var i = 0; i < order.length; i++) g.push(order[i] + "=" + find(dock, "tool" + order[i]).grow.toFixed(2))
+                             console.log("dockcheck pointer well away: " + g.join(" ") + " (expect all 1.00)") },
+                function() { var got = []
+                             for (var i = 0; i < order.length; i++) { clickTool(order[i]); got.push(root.activeTool) }
+                             console.log("dockcheck clicked the nine buttons, tool after each: " + got.join(",") + " (expect " + order.join(",") + ")") },
+                function() { clickTool(0); drag(tl * 0.45, th * 0.3, tl * 0.75, th * 0.6); log("rectangle tool picked in the dock, one rectangle drawn (expect objects=1)") },
+                function() { tc.mouseMove(canvas, tl * 0.6, th * 0.8) },       // away from the dock before the next click
+                function() { var x = dock.x + dock.width / 2, y = dock.y + 4     // 4 px in: the pill's padding, outside every button
+                             tc.mouseClick(canvas, x, y, Qt.LeftButton, Qt.NoModifier); log("clicked the pill's padding with the rectangle tool (expect tool=0, objects still 1)") },
+                function() { tc.mouseMove(canvas, tl * 0.6, th * 0.8); ui.toolbarSide = "right"; root.activeTool = -1 },
+                function() { log("side right") },
+                function() { ui.toolbarSide = "top" },
+                function() { log("side top") },
+                function() { ui.toolbarSide = "bottom" },
+                function() { log("side bottom (left as the setting for the next run)") },
+            ]
+            if (stage % 2 === 0) {
+                var i = stage / 2
+                if (i >= steps.length) { root.closeConfirmed = true; Qt.quit(); return }
+                steps[i]()
+                stage++
+            } else {
+                var n = (stage - 1) / 2
+                stage++
+                if (n === steps.length - 1) root.closeConfirmed = true
+                save("k" + n, null, n < steps.length - 1)
+            }
+        }
         // Transparency, driven through the side panel's own buttons and sliders with real mouse
         // events. A dark rectangle with a red one on top (so a fade has something to show); then
         // None -> Flat -> slider -> Linear -> the end and start sliders -> Swap -> angle -> Radial,
@@ -2829,6 +2902,7 @@ ApplicationWindow {
             if (kind === "nodeadd") { nodeaddScript(); return }
             if (kind === "group") { groupScript(); return }
             if (kind === "fade") { fadeScript(); return }
+            if (kind === "dock") { dockScript(); return }
             if (kind === "bool") { boolScript(); return }
             if (kind === "paths") { pathsScript(); return }
             if (kind === "svg") { svgScript(); return }
