@@ -1,8 +1,10 @@
 //! `vello_cpu` backend: records each visible object into a tile-sized
 //! `RenderContext` and rasterises it into the tile buffer.
 
+use std::sync::Arc;
 use vello_cpu::color::{AlphaColor, Srgb};
-use vello_cpu::kurbo::{Affine, Rect as KRect, Stroke};
+
+use vello_cpu::kurbo::{Affine, BezPath, Rect as KRect, Stroke};
 use vello_cpu::peniko::{
     ColorStop, ColorStops, Extend, Gradient, LinearGradientPosition, RadialGradientPosition,
 };
@@ -98,6 +100,14 @@ impl VelloCpuRenderer {
         true
     }
 
+    fn close_clips(&mut self, open: &mut Option<Arc<Vec<BezPath>>>) {
+        if let Some(c) = open.take() {
+            for _ in c.iter() {
+                self.ctx.pop_clip();
+            }
+        }
+    }
+
     /// Draw one object. `base` maps world space to tile pixels.
     fn draw(&mut self, obj: &PathObj, base: Affine) {
         // Rectangles without a path are already in world space.
@@ -183,6 +193,9 @@ impl Renderer for VelloCpuRenderer {
             ));
         }
 
+        // Clips stay open across consecutive objects that share them (the members of one
+        // clipped group), so a group of thousands of shapes sets its clip up once.
+        let mut open: Option<Arc<Vec<BezPath>>> = None;
         for (i, obj) in scene.objects.iter().enumerate() {
             if i % 256 == 0 && token.is_cancelled() {
                 return Err(Cancelled);
@@ -190,8 +203,24 @@ impl Renderer for VelloCpuRenderer {
             if scene.is_hidden(obj.id) || !obj.bounds.intersects(&query) {
                 continue;
             }
+            let same = match (&open, &obj.clips) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            };
+            if !same {
+                self.close_clips(&mut open);
+                if let Some(c) = &obj.clips {
+                    self.ctx.set_transform(base);
+                    for path in c.iter() {
+                        self.ctx.push_clip_path(path);
+                    }
+                    open = Some(c.clone());
+                }
+            }
             self.draw(obj, base);
         }
+        self.close_clips(&mut open);
 
         // Rasterisation is the expensive step; skip it if already stale.
         if token.is_cancelled() {

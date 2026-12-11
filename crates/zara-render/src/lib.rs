@@ -47,6 +47,10 @@ pub struct PathObj {
     pub transform: Affine,
     pub fill: Option<Paint>,
     pub stroke: Option<StrokeSpec>,
+    /// World-space clip paths (non-zero fill), outermost first. The object is only visible
+    /// where all of them cover. Objects of one clipped group share the same list, which is
+    /// how the renderer knows it can keep the clips open between them.
+    pub clips: Option<Arc<Vec<BezPath>>>,
 }
 
 fn rect_from(b: kurbo::Rect) -> Rect {
@@ -68,6 +72,7 @@ impl PathObj {
             transform: Affine::IDENTITY,
             fill: Some(Paint::Solid(color)),
             stroke: None,
+            clips: None,
         }
     }
 
@@ -80,6 +85,7 @@ impl PathObj {
             transform: Affine::IDENTITY,
             fill: Some(Paint::Solid(color)),
             stroke: None,
+            clips: None,
         }
     }
 
@@ -100,7 +106,14 @@ impl PathObj {
             transform,
             fill,
             stroke,
+            clips: None,
         }
+    }
+
+    /// Restrict the object to the inside of `clips` (world space, outermost first).
+    pub fn with_clips(mut self, clips: Option<Arc<Vec<BezPath>>>) -> Self {
+        self.clips = clips;
+        self
     }
 
     /// One colour standing in for the object's look (used by the bbox reference renderer).
@@ -798,5 +811,119 @@ mod tests {
         };
         let buf = render(styled(Some(empty), None, Affine::IDENTITY, 100.0), req());
         assert_eq!(px(&buf, 50, 50), [255, 255, 255, 255]);
+    }
+
+    fn circle(cx: f64, cy: f64, r: f64) -> BezPath {
+        crate::kurbo::Circle::new((cx, cy), r).to_path(0.1)
+    }
+
+    fn render_scene(objs: Vec<PathObj>) -> TileBuf {
+        let g = Generation::new();
+        let scene = Scene::new(objs);
+        let mut buf = TileBuf::new();
+        VelloCpuRenderer::new()
+            .render_tile(&scene, &req(), &g.token(), &mut buf)
+            .unwrap();
+        buf
+    }
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+    #[test]
+    fn a_clip_limits_where_an_object_shows() {
+        // A 100x100 red square clipped to a circle of radius 30 at its centre.
+        let clip = Arc::new(vec![circle(50.0, 50.0, 30.0)]);
+        let obj =
+            styled(Some(Paint::Solid(RED)), None, Affine::IDENTITY, 100.0).with_clips(Some(clip));
+        let buf = render_scene(vec![obj]);
+        assert!(near(px(&buf, 50, 50), RED, 2), "centre is inside the clip");
+        assert_eq!(
+            px(&buf, 5, 5),
+            WHITE,
+            "the square's corner is outside the clip"
+        );
+        assert_eq!(px(&buf, 50, 90), WHITE, "below the circle");
+        assert!(
+            near(px(&buf, 50, 25), RED, 2),
+            "just inside the circle's top"
+        );
+    }
+
+    #[test]
+    fn nested_clips_intersect() {
+        let clips = Arc::new(vec![circle(40.0, 50.0, 30.0), circle(60.0, 50.0, 30.0)]);
+        let obj =
+            styled(Some(Paint::Solid(RED)), None, Affine::IDENTITY, 100.0).with_clips(Some(clips));
+        let buf = render_scene(vec![obj]);
+        assert!(
+            near(px(&buf, 50, 50), RED, 2),
+            "the lens where both circles overlap"
+        );
+        assert_eq!(px(&buf, 15, 50), WHITE, "only inside the left circle");
+        assert_eq!(px(&buf, 85, 50), WHITE, "only inside the right circle");
+    }
+
+    #[test]
+    fn clips_are_in_world_space_whatever_the_objects_transform() {
+        let clip = Arc::new(vec![circle(100.0, 100.0, 20.0)]);
+        // The square is scaled and moved; the clip must not follow it.
+        let t = Affine::translate((60.0, 60.0)) * Affine::scale(2.0);
+        let obj = styled(Some(Paint::Solid(RED)), None, t, 50.0).with_clips(Some(clip));
+        let buf = render_scene(vec![obj]);
+        assert!(near(px(&buf, 100, 100), RED, 2));
+        assert_eq!(
+            px(&buf, 70, 70),
+            WHITE,
+            "square covers it but the clip does not"
+        );
+        assert_eq!(px(&buf, 150, 150), WHITE);
+    }
+
+    #[test]
+    fn clips_shared_by_neighbours_and_changed_between_objects() {
+        let shared = Arc::new(vec![circle(30.0, 30.0, 20.0)]);
+        let other = Arc::new(vec![circle(120.0, 30.0, 20.0)]);
+        let sq = |id: u64, x: f64, clips: Option<Arc<Vec<BezPath>>>| {
+            let mut o = styled(
+                Some(Paint::Solid(RED)),
+                None,
+                Affine::translate((x, 0.0)),
+                60.0,
+            );
+            o.id = id;
+            o.with_clips(clips)
+        };
+        let buf = render_scene(vec![
+            sq(1, 0.0, Some(shared.clone())), // clipped to the first circle
+            sq(2, 10.0, Some(shared)),        // same clip, kept open between the two
+            sq(3, 90.0, Some(other)),         // a different clip: the first must be closed
+            sq(4, 150.0, None),               // no clip at all: drawn in full
+        ]);
+        assert!(near(px(&buf, 30, 30), RED, 2));
+        assert_eq!(px(&buf, 55, 5), WHITE, "outside the first circle");
+        assert!(near(px(&buf, 120, 30), RED, 2));
+        assert_eq!(px(&buf, 100, 5), WHITE, "outside the second circle");
+        assert!(
+            near(px(&buf, 155, 5), RED, 2),
+            "an unclipped object after clipped ones"
+        );
+        assert!(near(px(&buf, 205, 55), RED, 2));
+    }
+
+    #[test]
+    fn a_clip_does_not_leak_to_objects_drawn_after_it() {
+        let clip = Arc::new(vec![circle(30.0, 30.0, 10.0)]);
+        let a =
+            styled(Some(Paint::Solid(RED)), None, Affine::IDENTITY, 60.0).with_clips(Some(clip));
+        let mut b = styled(
+            Some(Paint::Solid([0, 0, 255, 255])),
+            None,
+            Affine::translate((100.0, 0.0)),
+            60.0,
+        );
+        b.id = 2;
+        let buf = render_scene(vec![a, b]);
+        assert!(near(px(&buf, 130, 5), [0, 0, 255, 255], 2));
     }
 }
