@@ -171,3 +171,76 @@ pub fn transformed_corners(b: Rect, xf: Affine) -> [Point; 4] {
     ]
     .map(|p| xf * p)
 }
+
+/// The handle that sets a rectangle's corner radius: a point just inside the rectangle's top
+/// edge, a fixed distance beyond where the corner arc ends, so it never sits on a scale handle
+/// (not at radius 0, not at the largest radius). Dragging it along the edge changes the
+/// radius, as in PowerPoint and Xara.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RadiusHandle {
+    /// Where to draw it, in world space.
+    pub pos: Point,
+    /// The rectangle's current radius.
+    pub radius: f64,
+    /// The largest radius it can have (half the shorter side).
+    pub max: f64,
+}
+
+/// How far inside the top edge the handle is drawn, in screen pixels.
+const INSET_PX: f64 = 10.0;
+
+/// A rectangle needs this many screen pixels in each direction before it shows a radius
+/// handle (a smaller one is too cramped to grab it apart from the scale handles).
+const MIN_SHOWN_PX: (f64, f64) = (48.0, 24.0);
+
+/// Screen pixels per local unit along the rectangle's own x axis and y axis.
+fn local_scales(world: Affine, view_scale: f64) -> (f64, f64) {
+    let c = world.as_coeffs();
+    (c[0].hypot(c[1]) * view_scale, c[2].hypot(c[3]) * view_scale)
+}
+
+/// The radius handle of rectangle `id`, `gap_px` screen pixels beyond the arc, or `None` if
+/// `id` is not a rectangle or is too small on screen. `view_scale` is screen pixels per world
+/// unit.
+pub fn radius_handle(
+    doc: &crate::Document,
+    id: crate::ObjId,
+    gap_px: f64,
+    view_scale: f64,
+) -> Option<RadiusHandle> {
+    let crate::Kind::Rect { w, h, radius } = doc.node(id)?.kind else {
+        return None;
+    };
+    let world = doc.world_transform(id)?;
+    let (sx, sy) = local_scales(world, view_scale);
+    if sx <= 1e-9 || sy <= 1e-9 || w * sx < MIN_SHOWN_PX.0 || h * sy < MIN_SHOWN_PX.1 {
+        return None;
+    }
+    Some(RadiusHandle {
+        pos: world * Point::new(radius + gap_px / sx, INSET_PX / sy),
+        radius,
+        max: w.min(h) * 0.5,
+    })
+}
+
+/// The radius a drag to world point `p` asks for: the handle's distance along the rectangle's
+/// top edge, less the gap, kept between 0 and the largest radius. `None` if `id` is not a
+/// usable rectangle.
+pub fn radius_from_point(
+    doc: &crate::Document,
+    id: crate::ObjId,
+    p: Point,
+    gap_px: f64,
+    view_scale: f64,
+) -> Option<f64> {
+    let crate::Kind::Rect { w, h, .. } = doc.node(id)?.kind else {
+        return None;
+    };
+    let world = doc.world_transform(id)?;
+    let (sx, _) = local_scales(world, view_scale);
+    if sx <= 1e-9 || world.determinant().abs() < 1e-12 {
+        return None;
+    }
+    let local = world.inverse() * p;
+    Some((local.x - gap_px / sx).clamp(0.0, w.min(h) * 0.5))
+}
