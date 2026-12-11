@@ -445,3 +445,211 @@ mod scene {
         assert!((mid[1] as i32 - 128).abs() < 14, "{mid:?}");
     }
 }
+
+mod modes {
+    use zara_doc::{Transparency as T, TransparencyMode as M};
+
+    #[test]
+    fn the_accessors_read_each_kind() {
+        let lin = T::Linear {
+            start: 0.1,
+            end: 0.7,
+            angle: 30.0,
+        };
+        assert_eq!(
+            (lin.mode(), lin.start(), lin.end(), lin.angle()),
+            (M::Linear, 0.1, 0.7, 30.0)
+        );
+        let rad = T::Radial {
+            start: 0.2,
+            end: 0.9,
+        };
+        assert_eq!(
+            (rad.mode(), rad.start(), rad.end(), rad.angle()),
+            (M::Radial, 0.2, 0.9, 0.0)
+        );
+        let flat = T::Flat { value: 0.4 };
+        assert_eq!((flat.mode(), flat.start(), flat.end()), (M::Flat, 0.4, 0.4));
+        assert_eq!(
+            (T::None.mode(), T::None.start(), T::None.end()),
+            (M::None, 0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn switching_kind_keeps_what_carries_over() {
+        // From none: flat is half see-through, gradients fade from solid to invisible.
+        assert_eq!(T::None.to_mode(M::Flat), T::Flat { value: 0.5 });
+        assert_eq!(
+            T::None.to_mode(M::Linear),
+            T::Linear {
+                start: 0.0,
+                end: 1.0,
+                angle: 0.0
+            }
+        );
+        assert_eq!(
+            T::None.to_mode(M::Radial),
+            T::Radial {
+                start: 0.0,
+                end: 1.0
+            }
+        );
+        // Flat to a gradient starts at the flat value and fades the other way, so it shows.
+        assert_eq!(
+            T::Flat { value: 0.2 }.to_mode(M::Linear),
+            T::Linear {
+                start: 0.2,
+                end: 1.0,
+                angle: 0.0
+            }
+        );
+        assert_eq!(
+            T::Flat { value: 0.8 }.to_mode(M::Radial),
+            T::Radial {
+                start: 0.8,
+                end: 0.0
+            }
+        );
+        // A gradient to flat keeps its start; linear and radial keep their values and swap.
+        assert_eq!(
+            T::Linear {
+                start: 0.3,
+                end: 0.9,
+                angle: 45.0
+            }
+            .to_mode(M::Flat),
+            T::Flat { value: 0.3 }
+        );
+        assert_eq!(
+            T::Linear {
+                start: 0.3,
+                end: 0.9,
+                angle: 45.0
+            }
+            .to_mode(M::Radial),
+            T::Radial {
+                start: 0.3,
+                end: 0.9
+            }
+        );
+        assert_eq!(
+            T::Radial {
+                start: 0.3,
+                end: 0.9
+            }
+            .to_mode(M::Linear),
+            T::Linear {
+                start: 0.3,
+                end: 0.9,
+                angle: 0.0
+            }
+        );
+        // Anything to none, and the same kind again is a no-op.
+        assert_eq!(
+            T::Radial {
+                start: 0.3,
+                end: 0.9
+            }
+            .to_mode(M::None),
+            T::None
+        );
+        let same = T::Linear {
+            start: 0.3,
+            end: 0.9,
+            angle: 45.0,
+        };
+        assert_eq!(same.to_mode(M::Linear), same);
+        // Every route ends on the kind that was asked for.
+        for from in [
+            T::None,
+            T::Flat { value: 0.5 },
+            T::Linear {
+                start: 0.0,
+                end: 1.0,
+                angle: 5.0,
+            },
+            T::Radial {
+                start: 1.0,
+                end: 0.0,
+            },
+        ] {
+            for to in [M::None, M::Flat, M::Linear, M::Radial] {
+                assert_eq!(from.to_mode(to).mode(), to, "{from:?} -> {to:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn setting_a_value_changes_only_that_value_and_stays_in_range() {
+        let lin = T::Linear {
+            start: 0.1,
+            end: 0.7,
+            angle: 30.0,
+        };
+        assert_eq!(
+            lin.with_start(0.4),
+            T::Linear {
+                start: 0.4,
+                end: 0.7,
+                angle: 30.0
+            }
+        );
+        assert_eq!(
+            lin.with_end(0.2),
+            T::Linear {
+                start: 0.1,
+                end: 0.2,
+                angle: 30.0
+            }
+        );
+        assert_eq!(
+            lin.with_angle(400.0),
+            T::Linear {
+                start: 0.1,
+                end: 0.7,
+                angle: 40.0
+            }
+        );
+        assert_eq!(
+            lin.with_angle(-90.0),
+            T::Linear {
+                start: 0.1,
+                end: 0.7,
+                angle: 270.0
+            }
+        );
+        assert_eq!(lin.with_start(5.0).start(), 1.0);
+        assert_eq!(lin.with_end(-5.0).end(), 0.0);
+        assert_eq!(lin.with_start(f64::NAN).start(), 0.0);
+        assert_eq!(
+            T::Flat { value: 0.5 }.with_start(0.25),
+            T::Flat { value: 0.25 }
+        );
+        assert_eq!(
+            T::Radial {
+                start: 0.0,
+                end: 1.0
+            }
+            .with_end(0.5),
+            T::Radial {
+                start: 0.0,
+                end: 0.5
+            }
+        );
+        // Things that do not apply leave the value alone.
+        assert_eq!(T::None.with_start(0.5), T::None);
+        assert_eq!(T::Flat { value: 0.5 }.with_end(0.1), T::Flat { value: 0.5 });
+        assert_eq!(
+            T::Radial {
+                start: 0.0,
+                end: 1.0
+            }
+            .with_angle(90.0),
+            T::Radial {
+                start: 0.0,
+                end: 1.0
+            }
+        );
+    }
+}

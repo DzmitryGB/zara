@@ -115,7 +115,132 @@ pub enum Transparency {
     Radial { start: f64, end: f64 },
 }
 
+/// Which kind of transparency a shape has (what the panel's mode buttons show).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransparencyMode {
+    None,
+    Flat,
+    Linear,
+    Radial,
+}
+
 impl Transparency {
+    pub fn mode(&self) -> TransparencyMode {
+        match self {
+            Transparency::None => TransparencyMode::None,
+            Transparency::Flat { .. } => TransparencyMode::Flat,
+            Transparency::Linear { .. } => TransparencyMode::Linear,
+            Transparency::Radial { .. } => TransparencyMode::Radial,
+        }
+    }
+
+    /// The first value: a flat shape's only one, a gradient's start (0 if there is none).
+    pub fn start(&self) -> f64 {
+        match *self {
+            Transparency::None => 0.0,
+            Transparency::Flat { value } => value,
+            Transparency::Linear { start, .. } | Transparency::Radial { start, .. } => start,
+        }
+    }
+
+    /// A gradient's end value (a flat shape's only value, 0 if there is none).
+    pub fn end(&self) -> f64 {
+        match *self {
+            Transparency::None => 0.0,
+            Transparency::Flat { value } => value,
+            Transparency::Linear { end, .. } | Transparency::Radial { end, .. } => end,
+        }
+    }
+
+    /// A linear gradient's angle in degrees (0 for the others).
+    pub fn angle(&self) -> f64 {
+        match *self {
+            Transparency::Linear { angle, .. } => angle,
+            _ => 0.0,
+        }
+    }
+
+    /// The same shape's transparency as another kind, keeping what carries over: flat to a
+    /// gradient starts at the flat value and fades towards the far side (so the change is
+    /// visible), a gradient to flat keeps its start, and linear and radial swap freely. From
+    /// none, flat is half see-through and a gradient fades from solid to invisible.
+    pub fn to_mode(self, mode: TransparencyMode) -> Self {
+        if self.mode() == mode {
+            return self;
+        }
+        let (start, end) = match self {
+            Transparency::None => (0.0, 1.0),
+            Transparency::Flat { value } => (value, if value < 0.5 { 1.0 } else { 0.0 }),
+            Transparency::Linear { start, end, .. } | Transparency::Radial { start, end } => {
+                (start, end)
+            }
+        };
+        match mode {
+            TransparencyMode::None => Transparency::None,
+            TransparencyMode::Flat => Transparency::Flat {
+                value: if self.is_none() { 0.5 } else { start },
+            },
+            TransparencyMode::Linear => Transparency::Linear {
+                start,
+                end,
+                angle: 0.0,
+            },
+            TransparencyMode::Radial => Transparency::Radial { start, end },
+        }
+    }
+
+    /// With the first value set to `v` (forced into range); unchanged if there is none.
+    pub fn with_start(self, v: f64) -> Self {
+        let v = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        match self {
+            Transparency::None => Transparency::None,
+            Transparency::Flat { .. } => Transparency::Flat { value: v },
+            Transparency::Linear { end, angle, .. } => Transparency::Linear {
+                start: v,
+                end,
+                angle,
+            },
+            Transparency::Radial { end, .. } => Transparency::Radial { start: v, end },
+        }
+    }
+
+    /// With a gradient's end value set to `v` (forced into range); unchanged for the others.
+    pub fn with_end(self, v: f64) -> Self {
+        let v = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        match self {
+            Transparency::Linear { start, angle, .. } => Transparency::Linear {
+                start,
+                end: v,
+                angle,
+            },
+            Transparency::Radial { start, .. } => Transparency::Radial { start, end: v },
+            other => other,
+        }
+    }
+
+    /// With a linear gradient's angle set (in degrees, wrapped to 0 up to 360); unchanged for
+    /// the others.
+    pub fn with_angle(self, degrees: f64) -> Self {
+        match self {
+            Transparency::Linear { start, end, .. } if degrees.is_finite() => {
+                Transparency::Linear {
+                    start,
+                    end,
+                    angle: degrees.rem_euclid(360.0),
+                }
+            }
+            other => other,
+        }
+    }
+
     pub fn is_none(&self) -> bool {
         matches!(self, Transparency::None)
     }

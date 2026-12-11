@@ -18,7 +18,7 @@ use zara_doc::textsession::TextSession;
 use zara_doc::tools::{self, ShapeOpts, ShapeTool};
 use zara_doc::{
     build_scene, scene_object, Command, DocError, Editor, Kind, Node, ObjId, Paint, PressAction,
-    RectMode, Selection, Stroke, Style, SubTree,
+    RectMode, Selection, Stroke, Style, SubTree, Transparency, TransparencyMode,
 };
 use zara_render::{
     Cancelled, Generation, Renderer, Scene, TileBuf, TileCache, TileKey, TilePool, TileRequest,
@@ -114,6 +114,13 @@ pub mod qobject {
         #[qproperty(QString, style_stroke, cxx_name = "styleStroke")]
         #[qproperty(bool, style_stroke_on, cxx_name = "styleStrokeOn")]
         #[qproperty(f64, style_stroke_width, cxx_name = "styleStrokeWidth")]
+        /// The selection's transparency as the panel shows it: the kind (0 none, 1 flat,
+        /// 2 linear, 3 radial), the first and last values and the linear angle, the values as
+        /// percentages (0 solid, 100 invisible).
+        #[qproperty(i32, transparency_mode, cxx_name = "transparencyMode")]
+        #[qproperty(f64, transparency_start, cxx_name = "transparencyStart")]
+        #[qproperty(f64, transparency_end, cxx_name = "transparencyEnd")]
+        #[qproperty(f64, transparency_angle, cxx_name = "transparencyAngle")]
         #[qproperty(QString, file_path, cxx_name = "filePath")]
         #[qproperty(QString, import_notes, cxx_name = "importNotes")]
         #[qproperty(bool, modified)]
@@ -274,6 +281,30 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setStrokeWidth"]
         fn set_stroke_width(self: Pin<&mut Backend>, width: f64);
+
+        /// Transparency of the selected shapes. `applyTransparencyMode` takes 0 none, 1 flat,
+        /// 2 linear, 3 radial and keeps what carries over; the others set one value, in percent,
+        /// on each shape (a slider drag is one undo step). `swapTransparency` exchanges a
+        /// gradient's start and end.
+        #[qinvokable]
+        #[cxx_name = "applyTransparencyMode"]
+        fn set_transparency_mode_to(self: Pin<&mut Backend>, mode: i32);
+
+        #[qinvokable]
+        #[cxx_name = "applyTransparencyStart"]
+        fn set_transparency_start_to(self: Pin<&mut Backend>, percent: f64);
+
+        #[qinvokable]
+        #[cxx_name = "applyTransparencyEnd"]
+        fn set_transparency_end_to(self: Pin<&mut Backend>, percent: f64);
+
+        #[qinvokable]
+        #[cxx_name = "applyTransparencyAngle"]
+        fn set_transparency_angle_to(self: Pin<&mut Backend>, degrees: f64);
+
+        #[qinvokable]
+        #[cxx_name = "swapTransparency"]
+        fn swap_transparency(self: Pin<&mut Backend>);
 
         /// Pen tool. `penPress` adds an anchor (or closes the path when `x, y` is on the
         /// first anchor, returning true when that finished it); `penDrag` pulls out the
@@ -842,6 +873,10 @@ pub struct BackendRust {
     style_stroke: QString,
     style_stroke_on: bool,
     style_stroke_width: f64,
+    transparency_mode: i32,
+    transparency_start: f64,
+    transparency_end: f64,
+    transparency_angle: f64,
     file_path: QString,
     import_notes: QString,
     /// The last thing copied, ready to be turned into clipboard formats.
@@ -1096,6 +1131,10 @@ impl Default for BackendRust {
             style_stroke: QString::default(),
             style_stroke_on: false,
             style_stroke_width: 1.0,
+            transparency_mode: 0,
+            transparency_start: 0.0,
+            transparency_end: 0.0,
+            transparency_angle: 0.0,
             file_path: QString::default(),
             import_notes: QString::default(),
             clip: None,
@@ -2064,6 +2103,50 @@ impl qobject::Backend {
                 s.stroke = Some(Stroke::solid(c, 1.0));
             }
         });
+    }
+
+    /// A discrete transparency change (a different kind, a swap): sealed off from what came
+    /// before so it is an undo step of its own, then applied as a merging edit under `kind`.
+    fn restyle_transparency(
+        mut self: Pin<&mut Self>,
+        kind: u64,
+        f: impl Fn(Transparency) -> Transparency,
+    ) {
+        self.as_mut().rust_mut().get_mut().seal_history();
+        self.restyle(kind, move |s| s.transparency = f(s.transparency));
+    }
+
+    pub fn set_transparency_mode_to(self: Pin<&mut Self>, mode: i32) {
+        let mode = match mode {
+            0 => TransparencyMode::None,
+            1 => TransparencyMode::Flat,
+            2 => TransparencyMode::Linear,
+            3 => TransparencyMode::Radial,
+            _ => return,
+        };
+        self.restyle_transparency(10, move |t| t.to_mode(mode));
+    }
+
+    pub fn set_transparency_start_to(self: Pin<&mut Self>, percent: f64) {
+        self.restyle(11, move |s| {
+            s.transparency = s.transparency.with_start(percent / 100.0);
+        });
+    }
+
+    pub fn set_transparency_end_to(self: Pin<&mut Self>, percent: f64) {
+        self.restyle(12, move |s| {
+            s.transparency = s.transparency.with_end(percent / 100.0);
+        });
+    }
+
+    pub fn set_transparency_angle_to(self: Pin<&mut Self>, degrees: f64) {
+        self.restyle(13, move |s| {
+            s.transparency = s.transparency.with_angle(degrees);
+        });
+    }
+
+    pub fn swap_transparency(self: Pin<&mut Self>) {
+        self.restyle_transparency(14, Transparency::swapped);
     }
 
     pub fn set_stroke_width(self: Pin<&mut Self>, width: f64) {
@@ -3326,6 +3409,16 @@ impl qobject::Backend {
                 .set_style_stroke(QString::from(stroke.as_str()));
             self.as_mut().set_style_stroke_on(stroke_on);
             self.as_mut().set_style_stroke_width(width);
+            let t = st.transparency;
+            self.as_mut().set_transparency_mode(match t.mode() {
+                TransparencyMode::None => 0,
+                TransparencyMode::Flat => 1,
+                TransparencyMode::Linear => 2,
+                TransparencyMode::Radial => 3,
+            });
+            self.as_mut().set_transparency_start(t.start() * 100.0);
+            self.as_mut().set_transparency_end(t.end() * 100.0);
+            self.as_mut().set_transparency_angle(t.angle());
         }
         self.as_mut().set_busy(snap.busy);
     }

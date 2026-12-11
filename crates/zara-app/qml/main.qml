@@ -402,7 +402,10 @@ ApplicationWindow {
     Action { id: actQuit; text: "&Quit"; shortcut: StandardKey.Quit; onTriggered: root.close() }
 
     Action { id: actUndo; text: "&Undo"; shortcut: StandardKey.Undo; enabled: backend.canUndo && !tool.dragging; onTriggered: backend.undo() }
-    Action { id: actRedo; text: "&Redo"; shortcut: StandardKey.Redo; enabled: backend.canRedo && !tool.dragging; onTriggered: backend.redo() }
+    // Redo is bound explicitly, each key to exactly one owner: StandardKey.Redo means Ctrl+Y on some
+    // desktops and Ctrl+Shift+Z on others, and where it was Ctrl+Y it collided with the separate
+    // Ctrl+Y shortcut below, which Qt treats as ambiguous (so the key fired only some of the time).
+    Action { id: actRedo; text: "&Redo"; shortcut: "Ctrl+Shift+Z"; enabled: backend.canRedo && !tool.dragging; onTriggered: backend.redo() }
     readonly property bool canCopy: backend.selectionCount > 0 && !(activeTool === 6 && backend.nodeSelected) && !tool.dragging
     Action { id: actCut; text: "Cu&t"; shortcut: StandardKey.Cut; enabled: root.canCopy; onTriggered: root.copySelection(true) }
     Action { id: actCopy; text: "&Copy"; shortcut: StandardKey.Copy; enabled: root.canCopy; onTriggered: root.copySelection(false) }
@@ -2296,6 +2299,92 @@ ApplicationWindow {
                 stage++
             }
         }
+        // Transparency, driven through the side panel's own buttons and sliders with real mouse
+        // events. A dark rectangle with a red one on top (so a fade has something to show); then
+        // None -> Flat -> slider -> Linear -> the end and start sliders -> Swap -> angle -> Radial,
+        // each with a frame saved, and Ctrl+Z back to the start, which must give the first frame again.
+        function fadeScript() {
+            if (!idle()) return
+            var tl = canvas.width, th = canvas.height
+            function log(what) {
+                console.log("fadecheck " + what + ": mode=" + backend.transparencyMode
+                            + " start=" + backend.transparencyStart.toFixed(1) + " end=" + backend.transparencyEnd.toFixed(1)
+                            + " angle=" + backend.transparencyAngle.toFixed(1) + " selected=" + backend.selectionCount
+                            + " canUndo=" + backend.canUndo)
+            }
+            function drag(x0, y0, x1, y1) {
+                tc.mousePress(tool, x0, y0, Qt.LeftButton, Qt.NoModifier)
+                for (var i = 1; i <= 10; i++)
+                    tc.mouseMove(tool, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10, 0, Qt.LeftButton)
+                tc.mouseRelease(tool, x1, y1, Qt.LeftButton, Qt.NoModifier)
+            }
+            function find(item, name) {
+                if (item.objectName === name) return item
+                for (var i = 0; i < item.children.length; ++i) {
+                    var r = find(item.children[i], name)
+                    if (r) return r
+                }
+                return null
+            }
+            function click(name, fx) {      // a real click on the control `name`, `fx` of the way across it
+                var it = find(panel, name)
+                if (!it || !it.visible) { console.log("fadecheck MISSING or hidden control " + name); return }
+                tc.mouseClick(it, it.width * (fx === undefined ? 0.5 : fx), it.height / 2, Qt.LeftButton, Qt.NoModifier)
+            }
+            function slide(row, fx) { var r = find(panel, row); if (!r || !r.visible) { console.log("fadecheck MISSING or hidden " + row); return }
+                                      tc.mouseClick(r.slider, r.slider.width * fx, r.slider.height / 2, Qt.LeftButton, Qt.NoModifier) }
+            var C = Qt.ControlModifier, CS = Qt.ControlModifier | Qt.ShiftModifier
+            var steps = [
+                function() { tc = Qt.createQmlObject('import QtQuick; import QtTest; TestCase { when: false }', root, "tc")
+                             backend.newDocument(); root.activeTool = 0 },
+                function() { drag(tl * 0.15, th * 0.15, tl * 0.85, th * 0.85); backend.setFill("#263238", true) },
+                function() { drag(tl * 0.25, th * 0.25, tl * 0.75, th * 0.75); backend.setFill("#e53935", true)
+                             root.activeTool = -1; log("two rectangles, the red one selected (expect mode 0)") },
+                function() { click("fadeMode1");  log("clicked Flat (expect mode 1, 50%)") },
+                function() { slide("fadeFlat", 0.8); log("flat slider clicked 80% across (expect about 80)") },
+                function() { click("fadeMode2");  log("clicked Linear (expect mode 2, start about 80, end 0)") },
+                function() { slide("fadeEnd", 0.99); log("end slider clicked at the far right (expect end about 100)") },
+                function() { slide("fadeStart", 0.0); log("start slider clicked at the far left (expect start 0)") },
+                function() { click("fadeSwap");   log("clicked Swap (expect start 100, end 0)") },
+                function() { slide("fadeAngle", 0.25); log("angle slider a quarter of the way (expect 90, snapped to 5 degree steps)") },
+                function() { click("fadeMode3");  log("clicked Radial (expect mode 3, start 100, end 0, angle 0)") },
+                // Eight undo steps: Flat, its slider, Linear, end, start, Swap, the angle and Radial. The last
+                // thing clicked was the Radial button, so this is Ctrl+Z straight after using the panel.
+                function() { for (var i = 0; i < 8; i++) tc.keyClick(Qt.Key_Z, C) },
+                function() { log("after 8 Ctrl+Z, a tick later (expect mode 0: the panel changes are undone, the drawing is kept)") },
+                function() { tc.keyClick(Qt.Key_Z, CS) },
+                function() { log("Ctrl+Shift+Z press 1, canRedo=" + backend.canRedo) },
+                function() { tc.keyClick(Qt.Key_Z, CS) },
+                function() { log("Ctrl+Shift+Z press 2, canRedo=" + backend.canRedo) },
+                function() { tc.keyClick(Qt.Key_Z, CS) },
+                function() { log("Ctrl+Shift+Z press 3, canRedo=" + backend.canRedo) },
+                function() { tc.keyClick(Qt.Key_Z, CS) },
+                function() { log("Ctrl+Shift+Z press 4, canRedo=" + backend.canRedo) },
+                function() { tc.keyClick(Qt.Key_Y, C) },
+                function() { log("Ctrl+Y press 1, canRedo=" + backend.canRedo) },
+                function() { tc.keyClick(Qt.Key_Y, C) },
+                function() { log("Ctrl+Y press 2, canRedo=" + backend.canRedo) },
+                function() { tc.keyClick(Qt.Key_Y, C) },
+                function() { log("Ctrl+Y press 3, canRedo=" + backend.canRedo) },
+                function() { tc.keyClick(Qt.Key_Y, C) },
+                function() { log("Ctrl+Y press 4, canRedo=" + backend.canRedo) },
+                function() { slide("fadeStart", 0.5); tc.keyClick(Qt.Key_Z, C) },
+                function() { log("start slider clicked, then one Ctrl+Z straight away (expect start back to 100, no stuck focus)") },
+            ]
+            if (stage % 2 === 0) {
+                var i = stage / 2
+                if (i >= steps.length) { Qt.quit(); return }
+                steps[i]()
+                stage++
+            } else {
+                var n = (stage - 1) / 2
+                stage++
+                if (n === steps.length - 1) root.closeConfirmed = true   // the document is modified; quit without asking
+                // After Flat, Linear (once both sliders are set) and Radial, also save the side panel.
+                var panelToo = n === 4 || n === 8 || n === 10
+                save("f" + n, panelToo ? function() { save("p" + n, null, true, panel) } : null, n < steps.length - 1)
+            }
+        }
         // Stacking order with real key presses. Three overlapping rectangles (red, green, blue, drawn
         // in that order, each pair overlapping where the third does not reach, so every stacking
         // order paints different pixels); then Ctrl+B / Ctrl+F / Ctrl+Shift+B / Ctrl+Shift+F on the blue one. The frames
@@ -2739,6 +2828,7 @@ ApplicationWindow {
             if (kind === "topath") { topathScript(); return }
             if (kind === "nodeadd") { nodeaddScript(); return }
             if (kind === "group") { groupScript(); return }
+            if (kind === "fade") { fadeScript(); return }
             if (kind === "bool") { boolScript(); return }
             if (kind === "paths") { pathsScript(); return }
             if (kind === "svg") { svgScript(); return }
