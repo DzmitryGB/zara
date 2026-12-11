@@ -116,11 +116,11 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0â
 
 ### M4b â€” PDF import (3 weeks)
 
-- [ ] Page picker for multi-page PDFs, with each page imported as a group
-- [ ] Paths, fills, strokes, dashes, clipping and transforms from content streams
-- [ ] Embedded raster images placed as image objects
-- [ ] Text imported as outlines (live text follows once M5 lands)
-- [ ] Unsupported features (shadings, blend modes, patterns) reported in an import log rather than silently dropped
+- [x] Page picker for multi-page PDFs, with each page imported as a group
+- [x] Paths, fills, strokes, dashes, clipping and transforms from content streams
+- [x] Embedded raster images placed as image objects
+- [x] Text imported as outlines (live text follows once M5 lands)
+- [x] Unsupported features (shadings, blend modes, patterns) reported in an import log rather than silently dropped
 
 **Accept when:** 30 sample PDFs (exports from Inkscape, Illustrator, LibreOffice, PowerPoint and a CAD tool) import with matching geometry, and a 20-page vector PDF imports one page in under 2 s on the reference laptop.
 

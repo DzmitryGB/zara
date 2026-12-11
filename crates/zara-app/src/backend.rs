@@ -433,6 +433,19 @@ pub mod qobject {
         #[cxx_name = "importSvg"]
         fn import_svg(self: Pin<&mut Backend>, path: &QString) -> QString;
 
+        /// List the pages of a PDF: one "W x H" line (document pixels) per page, or a line
+        /// starting with "error:" if the file cannot be read.
+        #[qinvokable]
+        #[cxx_name = "pdfPageInfo"]
+        fn pdf_page_info(self: Pin<&mut Backend>, path: &QString) -> QString;
+
+        /// Import pages of a PDF as one group at the centre of the view. `pages` is a
+        /// comma-separated list of 1-based page numbers (empty = the first). Returns an error
+        /// message or an empty string; `importNotes` then holds what could not be imported.
+        #[qinvokable]
+        #[cxx_name = "importPdf"]
+        fn import_pdf(self: Pin<&mut Backend>, path: &QString, pages: &QString) -> QString;
+
         /// The size an PNG export would have, as "W x H px" (or an explanation why it can't be
         /// exported). `dpi` is dots per inch (96 = one pixel per unit).
         #[qinvokable]
@@ -1227,6 +1240,16 @@ impl BackendRust {
         self.selection.set(&roots);
         self.request_tiles();
         Ok(roots.len())
+    }
+
+    /// The centre of what is on screen, in document units.
+    fn view_centre(&self) -> Point {
+        let v = self.view;
+        let k = f64::from(level_scale(v.zoom_index)) * v.dpr.max(1e-9);
+        Point::new(
+            (v.pan_x + v.width * 0.5) / k,
+            (v.pan_y + v.height * 0.5) / k,
+        )
     }
 
     fn target_layer(&self) -> Option<zara_doc::ObjId> {
@@ -2046,13 +2069,7 @@ impl qobject::Backend {
     fn import_svg_data(mut self: Pin<&mut Self>, data: &[u8], name: String) -> QString {
         let result = {
             let this = self.as_mut().rust_mut().get_mut();
-            // Put the drawing's centre at the centre of what is on screen.
-            let v = this.view;
-            let k = f64::from(level_scale(v.zoom_index)) * v.dpr.max(1e-9);
-            let centre = Point::new(
-                (v.pan_x + v.width * 0.5) / k,
-                (v.pan_y + v.height * 0.5) / k,
-            );
+            let centre = this.view_centre();
             let (Some(layer), Some(ed)) = (this.target_layer(), this.editor.as_mut()) else {
                 return QString::from("Nothing to import into");
             };
@@ -2067,6 +2084,67 @@ impl qobject::Backend {
                 .map(|imp| (imp.root, imp.dirty, imp.report))
                 .map_err(|e| e.to_string())
         };
+        self.finish_import(result)
+    }
+
+    pub fn pdf_page_info(self: Pin<&mut Self>, path: &QString) -> QString {
+        let data = match std::fs::read(String::from(path)) {
+            Ok(d) => d,
+            Err(e) => return QString::from(format!("error: Could not read the file: {e}")),
+        };
+        match zara_interop::pdf_info(&data) {
+            Ok(info) => {
+                let lines: Vec<String> = info
+                    .pages
+                    .iter()
+                    .map(|(w, h)| format!("{:.0} x {:.0}", w, h))
+                    .collect();
+                QString::from(lines.join("\n"))
+            }
+            Err(e) => QString::from(format!("error: {e}")),
+        }
+    }
+
+    pub fn import_pdf(mut self: Pin<&mut Self>, path: &QString, pages: &QString) -> QString {
+        let p = String::from(path);
+        let data = match std::fs::read(&p) {
+            Ok(d) => d,
+            Err(e) => return QString::from(format!("Could not read the file: {e}")),
+        };
+        let name = std::path::Path::new(&p)
+            .file_name()
+            .map_or_else(|| "PDF".to_string(), |n| n.to_string_lossy().into_owned());
+        let chosen: Vec<usize> = String::from(pages)
+            .split(',')
+            .filter_map(|t| t.trim().parse::<usize>().ok())
+            .filter(|n| *n >= 1)
+            .map(|n| n - 1)
+            .collect();
+        let result = {
+            let this = self.as_mut().rust_mut().get_mut();
+            let centre = this.view_centre();
+            let (Some(layer), Some(ed)) = (this.target_layer(), this.editor.as_mut()) else {
+                return QString::from("Nothing to import into");
+            };
+            ed.seal();
+            let opts = zara_interop::PdfImportOptions {
+                name,
+                pages: chosen,
+                center: Some(centre),
+                origin: Point::ZERO,
+            };
+            zara_interop::import_pdf(ed, layer, &data, &opts)
+                .map(|imp| (imp.root, imp.dirty, imp.report))
+                .map_err(|e| e.to_string())
+        };
+        self.finish_import(result)
+    }
+
+    /// After an import: refresh, select the new group and publish what was not reproduced.
+    fn finish_import(
+        mut self: Pin<&mut Self>,
+        result: Result<(ObjId, Option<KRect>, zara_interop::ImportReport), String>,
+    ) -> QString {
         match result {
             Ok((root, dirty, report)) => {
                 let this = self.as_mut().rust_mut().get_mut();

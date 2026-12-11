@@ -93,6 +93,23 @@ ApplicationWindow {
         if (err !== "") { showError(err); return }
         showImportNotes(path.replace(/^.*\//, ""))
     }
+    // Import a PDF: a single page goes straight in, several ask which pages to take.
+    function importPdfFile(path) {
+        var info = backend.pdfPageInfo(path)
+        if (info.indexOf("error:") === 0) { showError(info.substring(6).trim()); return }
+        var lines = info.split("\n")
+        if (lines.length === 1) { runPdfImport(path, "1"); return }
+        pdfPages.clear()
+        for (var i = 0; i < lines.length; i++) pdfPages.append({ size: lines[i], on: i === 0 })
+        pdfPagesDialog.path = path
+        pdfPagesDialog.open()
+    }
+    function runPdfImport(path, pages) {
+        if (pages === "") return
+        var err = backend.importPdf(path, pages)
+        if (err !== "") { showError(err); return }
+        showImportNotes(path.replace(/^.*\//, ""))
+    }
     function showError(msg) { errorText = msg; errorDialog.open() }
     // Save to the current file. Returns false if there was none (the Save As dialog opens) or it failed.
     function save() {
@@ -136,6 +153,52 @@ ApplicationWindow {
         fileMode: FileDialog.OpenFile
         nameFilters: ["SVG images (*.svg *.svgz)", "All files (*)"]
         onAccepted: root.importSvgFile(root.urlToPath(selectedFile))
+    }
+    FileDialog {
+        id: importPdfDialog
+        title: "Import PDF"
+        fileMode: FileDialog.OpenFile
+        nameFilters: ["PDF documents (*.pdf)", "All files (*)"]
+        onAccepted: root.importPdfFile(root.urlToPath(selectedFile))
+    }
+    ListModel { id: pdfPages }
+    Dialog {
+        id: pdfPagesDialog
+        title: "Import PDF pages"
+        modal: true
+        anchors.centerIn: parent
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        property string path: ""
+        function chosen() {
+            var out = []
+            for (var i = 0; i < pdfPages.count; i++) if (pdfPages.get(i).on) out.push(i + 1)
+            return out.join(",")
+        }
+        function setAll(v) { for (var i = 0; i < pdfPages.count; i++) pdfPages.setProperty(i, "on", v) }
+        onAccepted: root.runPdfImport(path, chosen())
+        ColumnLayout {
+            spacing: 6
+            RowLayout {
+                Label { text: pdfPages.count + " pages. Pick the ones to import:"; Layout.fillWidth: true }
+                Button { text: "All"; onClicked: pdfPagesDialog.setAll(true) }
+                Button { text: "None"; onClicked: pdfPagesDialog.setAll(false) }
+            }
+            ListView {
+                Layout.preferredWidth: 380
+                Layout.preferredHeight: Math.min(300, contentHeight)
+                clip: true
+                model: pdfPages
+                delegate: CheckBox {
+                    text: "Page " + (index + 1) + "     " + size + " px"
+                    checked: on
+                    onToggled: pdfPages.setProperty(index, "on", checked)
+                }
+            }
+            Label {
+                text: "Each page becomes a group, laid out side by side."
+                color: "#666"
+            }
+        }
     }
     FileDialog {
         id: exportDialog
@@ -287,6 +350,7 @@ ApplicationWindow {
     Action { id: actSave; text: "&Save"; shortcut: StandardKey.Save; onTriggered: root.save() }
     Action { id: actSaveAs; text: "Save &As…"; shortcut: StandardKey.SaveAs; onTriggered: saveDialog.open() }
     Action { id: actImportSvg; text: "&Import SVG…"; shortcut: "Ctrl+I"; onTriggered: importSvgDialog.open() }
+    Action { id: actImportPdf; text: "Import &PDF…"; shortcut: "Ctrl+Shift+I"; onTriggered: importPdfDialog.open() }
     Action { id: actExportPng; text: "Export as &PNG…"; shortcut: "Ctrl+Shift+P"; onTriggered: pngOptions.open() }
     Action { id: actExportPdf; text: "Export as P&DF…"; shortcut: "Ctrl+Shift+D"; onTriggered: pdfDialog.open() }
     Action { id: actExportSvg; text: "Export as &SVG…"; shortcut: "Ctrl+Shift+E"; onTriggered: exportDialog.open() }
@@ -356,6 +420,7 @@ ApplicationWindow {
             MenuItem { action: actSaveAs }
             MenuSeparator {}
             MenuItem { action: actImportSvg }
+            MenuItem { action: actImportPdf }
             MenuItem { action: actExportPng }
             MenuItem { action: actExportPdf }
             MenuItem { action: actExportSvg }
@@ -1337,6 +1402,57 @@ ApplicationWindow {
             }
         }
 
+        // PDF import: export the sample drawing as a PDF, import that back (one page, then the
+        // same page twice for the multi-page path), and check placement, selection and undo.
+        function pdfImportScript() {
+            if (!idle()) return
+            var cx = canvas.width / 2, cy = canvas.height / 2
+            var base = backend.screenshotPath().replace(/\.png$/, "")
+            if (stage === 0) {
+                backend.newDocument()
+                stage = 1
+            } else if (stage === 1) {
+                stage = 2
+                var err = backend.importSvg(base + "-src.svg")
+                err += backend.exportPdf(base + ".pdf")
+                while (backend.canUndo) backend.undo()
+                console.log("pdfimportcheck prepared: error='" + err + "' objects=" + backend.objectCount)
+                console.log("pdfimportcheck info: '" + backend.pdfPageInfo(base + ".pdf").replace(/\n/g, " | ") + "'")
+                console.log("pdfimportcheck bad file: '" + backend.pdfPageInfo("/nonexistent/x.pdf") + "'")
+                console.log("pdfimportcheck not a pdf: '" + backend.pdfPageInfo(base + "-src.svg") + "'")
+            } else if (stage === 2) {
+                stage = 3
+                save("before", function() {
+                    var err = backend.importPdf(base + ".pdf", "1")
+                    console.log("pdfimportcheck import: error='" + err + "' selected=" + backend.selectionCount
+                                + " objects=" + backend.objectCount + " notes='" + backend.importNotes.replace(/\n/g, " | ") + "'")
+                    var mx = backend.selX + backend.selW / 2, my = backend.selY + backend.selH / 2
+                    console.log("pdfimportcheck centre offset from the view centre: ("
+                                + ((mx - canvas.worldX(cx)) * canvas.scale).toFixed(1) + ", "
+                                + ((my - canvas.worldY(cy)) * canvas.scale).toFixed(1) + ") px")
+                    console.log("pdfimportcheck bad page: '" + backend.importPdf(base + ".pdf", "5") + "'")
+                    console.log("pdfimportcheck not a pdf: '" + backend.importPdf(base + "-src.svg", "1") + "'")
+                }, true)
+            } else if (stage === 3) {
+                stage = 4
+                save("imported", function() {
+                    backend.undo()
+                    console.log("pdfimportcheck after one undo: objects=" + backend.objectCount + " canUndo=" + backend.canUndo)
+                    var err = backend.importPdf(base + ".pdf", "1,1")
+                    console.log("pdfimportcheck two pages: error='" + err + "' selW=" + backend.selW.toFixed(1)
+                                + " selH=" + backend.selH.toFixed(1))
+                }, true)
+            } else if (stage === 4) {
+                stage = 5
+                save("twopages", function() {
+                    while (backend.canUndo) backend.undo()
+                }, true)
+            } else if (stage === 5) {
+                stage = 6
+                save("undone", null)
+            }
+        }
+
         // SVG export: draw a few shapes, export, and report the result. The file is checked
         // outside (see the README); exporting must not touch the modified state or file name.
         function svgScript() {
@@ -1979,6 +2095,7 @@ ApplicationWindow {
             if (kind === "clippaste") { clipPasteScript(); return }
             if (kind === "pinch") { pinchScript(); return }
             if (kind === "import") { importScript(); return }
+            if (kind === "pdfimport") { pdfImportScript(); return }
             var xform = kind === "scale" || kind === "rotate"
             if (stage === 0) {                       // wait for the first full render, then select
                 quiet = idle() ? quiet + 1 : 0

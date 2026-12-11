@@ -95,3 +95,40 @@ canvas and the PNG export, so paint order, transforms, gradients and strokes mat
   drawing; 32 of 441,000 at 4x, i.e. it stays sharp), page sizes and metadata with `pdfinfo`,
   margins, areas, hidden objects, and refusals. Those tests skip themselves if poppler is not
   installed.
+
+## PDF import
+
+`import_pdf` reads a PDF with hayro and turns each chosen page into a group named "Page N",
+cut to the page's crop box, in pixels (96 per inch, so a US Letter page is 816 x 1056). Several
+pages sit side by side with a 48 px gap. `pdf_info` lists the pages and their sizes first, for a
+picker. The whole import is one undo step.
+
+| PDF | Becomes |
+|---|---|
+| Paths, rectangles | path objects that keep the geometry they were drawn with plus the page transform, so stroke widths and gradients stay exact |
+| Solid, axial and radial shading fills and strokes | solid colours and gradients |
+| Even-odd fills | the equivalent non-zero outline |
+| Dashes, caps, joins, miter limit | stroke styles |
+| Clipping (`W n`, nested) | clip outlines on groups (the same data SVG clip paths import to) |
+| Text | one outline object per run of glyphs, named "Text"; Type 3 fonts through their own drawing |
+| Images and image masks | image objects (masks in the current fill colour) |
+| Transparency groups | each shape inside is faded (exact unless shapes in the group overlap; reported) |
+| Soft masks that are one flat colour or one gradient | folded into the paint's alpha (this is how gradients with transparency are written) |
+
+Reported in the import log instead of being dropped silently: blend modes (drawn normally),
+soft masks that are more than a flat colour or a gradient, tiling patterns, mesh and
+function-based shadings, radial shadings with an inner circle or offset focus (drawn centred),
+shadings that do not extend (drawn extended), and group opacity over overlapping shapes.
+
+Not done yet: live text (comes with M5; text is outlines, drawn with hayro's stand-in fonts
+when the PDF does not embed them), optional content layers, annotations beyond what hayro draws,
+and encrypted files that need a password.
+
+How it is checked (`tests/pdf_import.rs`), with poppler's `pdftoppm` as the independent reader:
+hand-built PDFs for each feature compared pixel by pixel (paths, dashes and caps, clips, shadings,
+fill alpha, soft masks, rotated and cropped pages), image and mask colours sampled at pixel
+centres (poppler shows a tiny picture as hard pixels, we interpolate), Zara's own PDF export read
+back, a real test page with logos and halftones, and a corpus of system PDFs also rewritten by
+cairo and Ghostscript plus exported icons. In that corpus every page puts its ink where poppler
+does (within 4 px); pages without text mostly match to a few percent, text pages differ in glyph
+shapes. One page of a 20-page vector PDF with 3,000 shapes imports in about 10 ms.
