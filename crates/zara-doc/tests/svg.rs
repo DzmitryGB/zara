@@ -377,8 +377,12 @@ fn numbers_are_short_and_never_odd() {
 
 /// Render the document with our renderer and the exported SVG with resvg, and compare.
 fn compare(ed: &Editor, label: &str) {
-    let svg = to_svg(&ed.doc);
-    let tree = parse(&svg);
+    compare_svg(ed, &to_svg(&ed.doc), label);
+}
+
+/// Assert that `svg` renders like the document does (at most 1% of the drawn pixels differ).
+fn compare_svg(ed: &Editor, svg: &str, label: &str) {
+    let tree = parse(svg);
 
     let scene = build_scene(&ed.doc);
     let mut buf = TileBuf::new();
@@ -616,4 +620,221 @@ fn exported_svg_renders_like_the_document() {
         },
     );
     compare(&ed, "gradients with their own transform");
+}
+
+// ---- transparency ----
+
+fn faded(c: [u8; 4], stroke: Option<Stroke>, t: Transparency) -> Style {
+    Style {
+        fill: Some(Paint::Solid(c)),
+        stroke,
+        transparency: t,
+    }
+}
+
+#[test]
+fn flat_transparency_is_the_elements_opacity_and_none_writes_nothing() {
+    let mut ed = Editor::new();
+    let l = ed.doc.roots()[0];
+    shape(
+        &mut ed,
+        l,
+        rect(50.0, 50.0),
+        Affine::IDENTITY,
+        faded([200, 0, 0, 255], None, Transparency::Flat { value: 0.25 }),
+    );
+    shape(
+        &mut ed,
+        l,
+        rect(50.0, 50.0),
+        Affine::translate((60.0, 0.0)),
+        faded([0, 0, 200, 255], None, Transparency::None),
+    );
+    shape(
+        &mut ed,
+        l,
+        rect(50.0, 50.0),
+        Affine::translate((120.0, 0.0)),
+        faded([0, 200, 0, 255], None, Transparency::Flat { value: 0.0 }),
+    );
+    let svg = to_svg(&ed.doc);
+    parse(&svg);
+    assert_eq!(svg.matches("opacity=\"0.75\"").count(), 1, "{svg}");
+    assert_eq!(
+        svg.matches(" opacity=").count(),
+        1,
+        "only the see-through shape has one: {svg}"
+    );
+    assert!(!svg.contains("<mask"), "{svg}");
+}
+
+#[test]
+fn a_gradient_becomes_one_shared_mask_with_an_explicit_extent() {
+    let mut ed = Editor::new();
+    let l = ed.doc.roots()[0];
+    let fade = Transparency::Linear {
+        start: 0.0,
+        end: 0.8,
+        angle: 0.0,
+    };
+    for i in 0..3 {
+        shape(
+            &mut ed,
+            l,
+            rect(50.0, 50.0),
+            Affine::translate((i as f64 * 60.0, 0.0)),
+            faded(
+                [200, 0, 0, 255],
+                Some(Stroke::solid([0, 0, 0, 255], 10.0)),
+                fade,
+            ),
+        );
+    }
+    shape(
+        &mut ed,
+        l,
+        Kind::Ellipse { rx: 25.0, ry: 25.0 },
+        Affine::translate((200.0, 25.0)),
+        faded(
+            [0, 0, 200, 255],
+            None,
+            Transparency::Radial {
+                start: 0.0,
+                end: 1.0,
+            },
+        ),
+    );
+    let svg = to_svg(&ed.doc);
+    parse(&svg);
+    assert_eq!(
+        svg.matches("<mask").count(),
+        2,
+        "one for the linear fade, one for the radial: {svg}"
+    );
+    assert_eq!(svg.matches("mask=\"url(#fade").count(), 4, "{svg}");
+    assert!(svg.contains("maskUnits=\"userSpaceOnUse\""), "{svg}");
+    // The stroke's reach (10 wide, miter limit 4) is inside the mask's extent: -42 to 92.
+    assert!(
+        svg.contains("x=\"-42\" y=\"-42\" width=\"134\" height=\"134\""),
+        "{svg}"
+    );
+    // Opacity is the white gradient's own alpha, not a stop colour.
+    assert!(svg.contains("stop-color=\"#ffffff\""), "{svg}");
+    assert!(
+        svg.contains("stop-opacity=\"0.8\"") || svg.contains("stop-opacity=\"0.2\""),
+        "{svg}"
+    );
+}
+
+#[test]
+fn exported_transparency_renders_like_the_document() {
+    // A stroke over a fill at half transparency (as one thing, so the fill does not show
+    // through the stroke), a linear fade on a turned shape inside a scaled group, and a radial
+    // one on a box that is not square.
+    let mut ed = Editor::new();
+    let l = ed.doc.roots()[0];
+    shape(
+        &mut ed,
+        l,
+        rect(70.0, 50.0),
+        Affine::translate((10.0, 10.0)),
+        faded(
+            [220, 40, 40, 255],
+            Some(Stroke::solid([10, 10, 10, 255], 12.0)),
+            Transparency::Flat { value: 0.5 },
+        ),
+    );
+    let g = group(
+        &mut ed,
+        l,
+        Affine::translate((100.0, 10.0)) * Affine::scale(1.5),
+    );
+    shape(
+        &mut ed,
+        g,
+        rect(60.0, 30.0),
+        Affine::translate((30.0, 0.0)) * Affine::rotate(0.5),
+        faded(
+            [30, 90, 220, 255],
+            None,
+            Transparency::Linear {
+                start: 0.0,
+                end: 1.0,
+                angle: 20.0,
+            },
+        ),
+    );
+    shape(
+        &mut ed,
+        l,
+        Kind::Ellipse { rx: 60.0, ry: 25.0 },
+        Affine::translate((70.0, 130.0)),
+        faded(
+            [40, 170, 60, 255],
+            Some(Stroke::solid([0, 60, 0, 255], 6.0)),
+            Transparency::Radial {
+                start: 0.0,
+                end: 0.9,
+            },
+        ),
+    );
+    compare(&ed, "transparency");
+}
+
+/// The comparison above only means something if it can fail: an export with its transparency
+/// taken out must not pass for the document that has it.
+#[test]
+#[should_panic(expected = "does not look like the document")]
+fn the_comparison_notices_when_transparency_is_missing() {
+    let mut ed = Editor::new();
+    let l = ed.doc.roots()[0];
+    shape(
+        &mut ed,
+        l,
+        rect(120.0, 90.0),
+        Affine::translate((20.0, 20.0)),
+        faded([200, 20, 20, 255], None, Transparency::Flat { value: 0.6 }),
+    );
+    shape(
+        &mut ed,
+        l,
+        rect(120.0, 90.0),
+        Affine::translate((100.0, 80.0)),
+        faded(
+            [20, 20, 200, 255],
+            None,
+            Transparency::Linear {
+                start: 0.0,
+                end: 1.0,
+                angle: 0.0,
+            },
+        ),
+    );
+    let svg = to_svg(&ed.doc);
+    assert!(
+        svg.contains(" opacity=") && svg.contains(" mask="),
+        "setup: {svg}"
+    );
+    let stripped = svg
+        .lines()
+        .map(|line| {
+            let mut l = line.to_string();
+            for attr in [" opacity=\"", " mask=\""] {
+                // Only the shape elements carry these; the <mask> element does not.
+                if !l.contains("<mask") {
+                    if let Some(i) = l.find(attr) {
+                        let j = l[i + attr.len()..].find('"').unwrap() + i + attr.len() + 1;
+                        l.replace_range(i..j, "");
+                    }
+                }
+            }
+            l
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !stripped.contains(" opacity=") && !stripped.contains(" mask="),
+        "setup: {stripped}"
+    );
+    compare_svg(&ed, &stripped, "stripped");
 }

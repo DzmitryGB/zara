@@ -4,13 +4,21 @@
 //! rectangles, ellipses and paths keep their own elements. Styles are written as
 //! presentation attributes, gradients go in `<defs>` (identical ones are shared), and
 //! numbers are trimmed to four decimals. Hidden layers, groups and objects are left out.
+//!
+//! Transparency is a whole-shape setting, so a flat value is the element's `opacity` (a
+//! stroke does not show the fill through it) and a gradient is a `<mask>` holding a white
+//! gradient whose `stop-opacity` is the shape's, laid out in the shape's own space.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use kurbo::{Affine, BezPath, PathEl, Rect};
+use kurbo::{Affine, BezPath, PathEl, Rect, Shape};
 
-use crate::{Cap, Document, GradientStop, Join, Kind, ObjId, Paint, Style};
+use crate::{
+    resolve_transparency, Cap, Document, GradientStop, Join, Kind, ObjId, Paint, Style,
+    Transparency,
+};
+use zara_render::Alpha;
 
 /// Export the visible part of `doc`. The viewBox is the content's bounds (strokes included)
 /// rounded out to whole units, so the file is exactly as big as the drawing; an empty
@@ -57,6 +65,8 @@ struct Writer {
     gradients: HashMap<String, String>,
     /// Clip outline (path data) -> id of its `<clipPath>`, likewise shared.
     clips: HashMap<String, String>,
+    /// Mask markup -> id of its `<mask>`, so shapes with the same fade share one.
+    masks: HashMap<String, String>,
     ids: HashSet<String>,
     bounds: Option<Rect>,
 }
@@ -154,7 +164,7 @@ impl Writer {
                     Kind::Path(p) => ("path", format!(" d=\"{}\"", path_data(p))),
                     _ => return,
                 };
-                let style = self.style_attrs(&n.style);
+                let style = self.style_attrs(&n.style, local_box(&n.kind));
                 let _ = writeln!(out, "{pad}<{tag}{attrs}{geometry}{transform}{style}/>");
             }
         }
@@ -194,7 +204,7 @@ impl Writer {
         if style.letter_spacing != 0.0 {
             let _ = write!(font, " letter-spacing=\"{}\"", num(style.letter_spacing));
         }
-        let paint = self.style_attrs(&n.style);
+        let paint = self.style_attrs(&n.style, local_box(&n.kind));
         let _ = writeln!(
             out,
             "{pad}<g{attrs}{transform}{paint}{font} xml:space=\"preserve\">"
@@ -214,7 +224,8 @@ impl Writer {
         let _ = writeln!(out, "{pad}</g>");
     }
 
-    fn style_attrs(&mut self, style: &Style) -> String {
+    /// `local` is the shape's own box, which a gradient transparency is laid over.
+    fn style_attrs(&mut self, style: &Style, local: Option<Rect>) -> String {
         let mut s = String::new();
         match &style.fill {
             Some(p) => self.paint(&mut s, "fill", p),
@@ -249,7 +260,100 @@ impl Writer {
                 }
             }
         }
+        if let Some(local) = local {
+            let reach = style
+                .stroke
+                .as_ref()
+                .map_or(0.0, |k| k.width * k.miter_limit.max(1.0));
+            self.transparency(&mut s, style.transparency, local, reach);
+        }
         s
+    }
+
+    /// The attribute for `t` on a shape whose own box is `local` and whose ink reaches at most
+    /// `reach` beyond it (its stroke).
+    fn transparency(&mut self, s: &mut String, t: Transparency, local: Rect, reach: f64) {
+        match resolve_transparency(t, local) {
+            None => {}
+            Some(Alpha::Flat(a)) => {
+                let _ = write!(s, " opacity=\"{}\"", num(f64::from(a)));
+            }
+            Some(gradient) => {
+                let id = self.mask_id(&gradient, local.inflate(reach + 2.0, reach + 2.0));
+                let _ = write!(s, " mask=\"url(#{id})\"");
+            }
+        }
+    }
+
+    /// The id of a `<mask>` that scales what it is applied to by `alpha`, over `area`, writing it
+    /// the first time. A mask is in the user space of the element using it, the same space the
+    /// shape's geometry is in, and its extent is set explicitly because the default is only
+    /// 10% beyond the shape's box and would cut off a wide stroke.
+    fn mask_id(&mut self, alpha: &Alpha, area: Rect) -> String {
+        let white = |a: f32| [255, 255, 255, (a.clamp(0.0, 1.0) * 255.0).round() as u8];
+        let stops = |a0: f32, a1: f32| {
+            vec![
+                GradientStop {
+                    offset: 0.0,
+                    color: white(a0),
+                },
+                GradientStop {
+                    offset: 1.0,
+                    color: white(a1),
+                },
+            ]
+        };
+        let fill = match *alpha {
+            Alpha::Flat(_) => return String::new(),
+            Alpha::Linear { p0, p1, a0, a1 } => {
+                let head = format!(
+                    "linearGradient gradientUnits=\"userSpaceOnUse\" x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"",
+                    num(p0.x),
+                    num(p0.y),
+                    num(p1.x),
+                    num(p1.y)
+                );
+                self.gradient("linearGradient", &head, &stops(a0, a1))
+            }
+            Alpha::Radial {
+                center,
+                rx,
+                ry,
+                a0,
+                a1,
+            } => {
+                // A circle of radius rx, squashed to the ellipse about its centre.
+                let squash = Affine::translate(center.to_vec2())
+                    * Affine::scale_non_uniform(1.0, ry / rx)
+                    * Affine::translate(-center.to_vec2());
+                let head = format!(
+                    "radialGradient gradientUnits=\"userSpaceOnUse\" cx=\"{}\" cy=\"{}\" r=\"{}\"{}",
+                    num(center.x),
+                    num(center.y),
+                    num(rx),
+                    gradient_transform_attr(squash)
+                );
+                self.gradient("radialGradient", &head, &stops(a0, a1))
+            }
+        };
+        let rect = format!(
+            "x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
+            num(area.x0),
+            num(area.y0),
+            num(area.width()),
+            num(area.height())
+        );
+        let key = format!("{rect} {fill}");
+        if let Some(id) = self.masks.get(&key) {
+            return id.clone();
+        }
+        let id = self.unique_id("fade", "fade");
+        let _ = writeln!(
+            self.defs,
+            "    <mask id=\"{id}\" maskUnits=\"userSpaceOnUse\" {rect}>\n      <rect {rect} fill=\"url(#{fill})\"/>\n    </mask>"
+        );
+        self.masks.insert(key, id.clone());
+        id
     }
 
     fn paint(&mut self, s: &mut String, prop: &str, paint: &Paint) {
@@ -369,6 +473,11 @@ impl Writer {
         }
         id
     }
+}
+
+/// The box a shape's own geometry covers, before its transform and without its stroke.
+fn local_box(kind: &Kind) -> Option<Rect> {
+    kind.local_path().map(|p| p.bounding_box())
 }
 
 /// ` transform="…"` for a non-identity transform, using the shortest readable form.
