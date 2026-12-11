@@ -48,14 +48,50 @@ ApplicationWindow {
     property string errorText: ""
 
     function urlToPath(url) { return decodeURIComponent(String(url).replace(/^file:\/\//, "")) }
+    Clipboard { id: clipboard }
+
+    // Copy (or cut) the selection to the system clipboard in several formats: Zara's own, SVG
+    // (also as text) and PNG, so other programs can take what suits them.
+    function copySelection(cut) {
+        if (backend.prepareCopy(cut) === 0) return false
+        clipboard.set(backend.clipZara(), backend.clipSvg(), backend.clipPng())
+        if (cut) backend.deleteSelection()
+        return true
+    }
+
+    // Paste whatever the clipboard holds: Zara objects, else SVG (a vector format, or SVG text).
+    function pasteClipboard(inPlace) {
+        var err = ""
+        var own = clipboard.text("application/x-zara-clip")
+        if (own !== "") {
+            err = backend.paste(own, inPlace)
+        } else {
+            var svg = clipboard.text("image/svg+xml")
+            if (svg === "") {
+                var t = clipboard.plainText()
+                if (t.indexOf("<svg") >= 0) svg = t
+            }
+            if (svg !== "") {
+                err = backend.pasteSvg(svg)
+                if (err === "") showImportNotes("the pasted SVG")
+            } else if (clipboard.hasImage()) {
+                err = "The clipboard holds a bitmap image. Placing bitmaps is not supported yet."
+            }
+        }
+        if (err !== "") showError(err)
+    }
+
+    function showImportNotes(name) {
+        if (backend.importNotes === "") return
+        importDialog.file = name
+        importDialog.open()
+    }
+
     // Import an SVG; if parts of it could not be reproduced exactly, list them.
     function importSvgFile(path) {
         var err = backend.importSvg(path)
         if (err !== "") { showError(err); return }
-        if (backend.importNotes !== "") {
-            importDialog.file = path.replace(/^.*\//, "")
-            importDialog.open()
-        }
+        showImportNotes(path.replace(/^.*\//, ""))
     }
     function showError(msg) { errorText = msg; errorDialog.open() }
     // Save to the current file. Returns false if there was none (the Save As dialog opens) or it failed.
@@ -258,6 +294,12 @@ ApplicationWindow {
 
     Action { id: actUndo; text: "&Undo"; shortcut: StandardKey.Undo; enabled: backend.canUndo && !tool.dragging; onTriggered: backend.undo() }
     Action { id: actRedo; text: "&Redo"; shortcut: StandardKey.Redo; enabled: backend.canRedo && !tool.dragging; onTriggered: backend.redo() }
+    readonly property bool canCopy: backend.selectionCount > 0 && !(activeTool === 6 && backend.nodeSelected) && !tool.dragging
+    Action { id: actCut; text: "Cu&t"; shortcut: StandardKey.Cut; enabled: root.canCopy; onTriggered: root.copySelection(true) }
+    Action { id: actCopy; text: "&Copy"; shortcut: StandardKey.Copy; enabled: root.canCopy; onTriggered: root.copySelection(false) }
+    Action { id: actPaste; text: "&Paste"; shortcut: StandardKey.Paste; enabled: !tool.dragging; onTriggered: root.pasteClipboard(false) }
+    Action { id: actPasteInPlace; text: "Paste in P&lace"; shortcut: "Ctrl+Shift+V"; enabled: !tool.dragging; onTriggered: root.pasteClipboard(true) }
+    Action { id: actDuplicate; text: "&Duplicate"; shortcut: "Ctrl+D"; enabled: root.canCopy; onTriggered: backend.duplicate() }
     Action { id: actDelete; text: "&Delete"; shortcut: StandardKey.Delete; enabled: root.deleteObjects; onTriggered: backend.deleteSelection() }
     // Path operations on the selected shapes; the result is reported in the panel.
     property string pathOpStatus: ""
@@ -324,6 +366,12 @@ ApplicationWindow {
             title: "&Edit"
             MenuItem { action: actUndo }
             MenuItem { action: actRedo }
+            MenuSeparator {}
+            MenuItem { action: actCut }
+            MenuItem { action: actCopy }
+            MenuItem { action: actPaste }
+            MenuItem { action: actPasteInPlace }
+            MenuItem { action: actDuplicate }
             MenuSeparator {}
             MenuItem { action: actDelete }
             MenuItem { action: actSelectAll }
@@ -1349,6 +1397,111 @@ ApplicationWindow {
             }
         }
 
+        // Clipboard: copy, paste (repeated, in place), cut, duplicate, SVG paste and bad input,
+        // each checked and undone.
+        function clipScript() {
+            if (!idle()) return
+            function X(f) { return canvas.worldX(canvas.width * f) }
+            function Y(f) { return canvas.worldY(canvas.height * f) }
+            function log(what) {
+                console.log("clipcheck " + what + ": objects=" + backend.objectCount
+                            + " selected=" + backend.selectionCount + " canUndo=" + backend.canUndo)
+            }
+            if (stage === 0) {
+                backend.newDocument()
+                backend.createShape(0, X(0.1), Y(0.2), X(0.3), Y(0.5), 0)
+                backend.createShape(1, X(0.5), Y(0.3), X(0.8), Y(0.7), 0)
+                stage = 1
+            } else if (stage === 1) {
+                log("two shapes drawn")
+                backend.clearSelection()
+                console.log("clipcheck copy with nothing selected: " + root.copySelection(false))
+                backend.selectAll()
+                console.log("clipcheck copy: " + root.copySelection(false))
+                console.log("clipcheck formats: " + clipboard.formats().replace(/\n/g, ", "))
+                console.log("clipcheck text/plain holds the svg: " + (clipboard.plainText().indexOf("<svg") >= 0))
+                console.log("clipcheck zara data bytes: " + clipboard.text("application/x-zara-clip").length)
+                root.pasteClipboard(false); log("pasted once (offset 10)")
+                root.pasteClipboard(false); log("pasted twice (offset 20)")
+                root.pasteClipboard(true); log("pasted in place")
+                backend.undo(); backend.undo(); backend.undo(); log("after three undos")
+                stage = 2
+            } else if (stage === 2) {
+                // Cut: the objects go, and the first paste lands where they were.
+                backend.selectAll()
+                console.log("clipcheck cut: " + root.copySelection(true)); log("after cut")
+                root.pasteClipboard(false); log("pasted after cut (in place)")
+                backend.undo(); backend.undo(); log("undone cut and paste")
+                // Duplicate.
+                backend.selectAll()
+                console.log("clipcheck duplicate: " + backend.duplicate()); log("after duplicate")
+                backend.undo(); log("after undo")
+                stage = 3
+            } else if (stage === 3) {
+                // SVG text on the clipboard, then things that are not ours.
+                clipboard.set("", '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><rect width="60" height="40" fill="#c33"/><circle cx="30" cy="20" r="10" fill="#fff"/></svg>', "")
+                root.pasteClipboard(false); log("pasted SVG text")
+                console.log("clipcheck notes after svg paste: '" + backend.importNotes + "'")
+                backend.undo()
+                console.log("clipcheck bad zara data: '" + backend.paste("nonsense", false) + "'")
+                console.log("clipcheck bad svg text: '" + backend.pasteSvg("hello") + "'")
+                log("after the refusals")
+                stage = 4
+            } else if (stage === 4) {
+                backend.undo(); backend.undo()   // back to the empty document, so the app can exit
+                stage = 5
+                save("end", null)
+            }
+        }
+
+        // Two-process clipboard check on a real display: this instance copies two shapes and
+        // keeps the clipboard for a while; `clippaste` (another instance) reads it.
+        property real holdUntil: 0
+        function clipCopyScript() {
+            if (!idle()) return
+            function X(f) { return canvas.worldX(canvas.width * f) }
+            function Y(f) { return canvas.worldY(canvas.height * f) }
+            if (stage === 0) {
+                backend.newDocument()
+                backend.createShape(0, X(0.1), Y(0.2), X(0.3), Y(0.5), 0)
+                backend.createShape(1, X(0.5), Y(0.3), X(0.8), Y(0.7), 0)
+                stage = 1
+            } else if (stage === 1) {
+                backend.selectAll()
+                console.log("clipcopy copied: " + root.copySelection(false))
+                console.log("clipcopy formats: " + clipboard.formats().replace(/\n/g, ", "))
+                holdUntil = Date.now() + 14000
+                stage = 2
+            } else if (stage === 2) {
+                if (Date.now() < holdUntil) return
+                backend.undo(); backend.undo()
+                stage = 3
+                save("end", null)
+            }
+        }
+        function clipPasteScript() {
+            if (!idle()) return
+            if (stage === 0) {
+                backend.newDocument()
+                stage = 1
+            } else if (stage === 1) {
+                console.log("clippaste formats seen: " + clipboard.formats().replace(/\n/g, ", "))
+                console.log("clippaste hasImage: " + clipboard.hasImage())
+                var svg = clipboard.text("image/svg+xml")
+                console.log("clippaste svg: " + svg.length + " bytes, starts '" + svg.substring(0, 5) + "', has a circle/path: " + (svg.indexOf("<ellipse") >= 0 || svg.indexOf("<path") >= 0))
+                console.log("clippaste svg text again via plain text: " + (clipboard.plainText() === svg))
+                root.pasteClipboard(false)
+                console.log("clippaste pasted Zara objects: objects=" + backend.objectCount + " selected=" + backend.selectionCount)
+                backend.undo()
+                console.log("clippaste svg import: '" + backend.pasteSvg(svg) + "' objects=" + backend.objectCount)
+                backend.undo()
+                stage = 2
+            } else if (stage === 2) {
+                stage = 3
+                save("end", null)
+            }
+        }
+
         // PDF export: a styled shape and an empty document, a bad path, state untouched.
         function pdfScript() {
             if (!idle()) return
@@ -1821,6 +1974,9 @@ ApplicationWindow {
             if (kind === "svg") { svgScript(); return }
             if (kind === "png") { pngScript(); return }
             if (kind === "pdf") { pdfScript(); return }
+            if (kind === "clip") { clipScript(); return }
+            if (kind === "clipcopy") { clipCopyScript(); return }
+            if (kind === "clippaste") { clipPasteScript(); return }
             if (kind === "pinch") { pinchScript(); return }
             if (kind === "import") { importScript(); return }
             var xform = kind === "scale" || kind === "rotate"

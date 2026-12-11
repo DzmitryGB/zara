@@ -393,6 +393,39 @@ pub mod qobject {
         #[cxx_name = "saveFile"]
         fn save_file(self: Pin<&mut Backend>, path: &QString) -> QString;
 
+        /// Snapshot the selection for the clipboard. Returns how many top-level objects it
+        /// holds (0 = nothing to copy). `cut` makes the next paste land in place.
+        #[qinvokable]
+        #[cxx_name = "prepareCopy"]
+        fn prepare_copy(self: Pin<&mut Backend>, cut: bool) -> i32;
+
+        /// The prepared snapshot in each clipboard format: Zara's own (JSON), SVG, and a
+        /// base64 PNG. SVG and PNG are empty when the snapshot is too big to be worth it.
+        #[qinvokable]
+        #[cxx_name = "clipZara"]
+        fn clip_zara(self: &Backend) -> QString;
+        #[qinvokable]
+        #[cxx_name = "clipSvg"]
+        fn clip_svg(self: &Backend) -> QString;
+        #[qinvokable]
+        #[cxx_name = "clipPng"]
+        fn clip_png(self: &Backend) -> QString;
+
+        /// Paste Zara objects (the clipboard's JSON) on top of the active layer, selected.
+        /// Plain pastes step 10 units down and right each time; `in_place` does not move them.
+        /// Returns an error message or "".
+        #[qinvokable]
+        fn paste(self: Pin<&mut Backend>, zara: &QString, in_place: bool) -> QString;
+
+        /// Paste SVG text like File > Import SVG. Returns an error message or "".
+        #[qinvokable]
+        #[cxx_name = "pasteSvg"]
+        fn paste_svg(self: Pin<&mut Backend>, svg: &QString) -> QString;
+
+        /// Duplicate the selection, 10 units down and right, next to the original.
+        #[qinvokable]
+        fn duplicate(self: Pin<&mut Backend>) -> i32;
+
         /// Import an SVG file as a group at the centre of the view, on the active layer.
         /// Returns an error message, or an empty string on success. `importNotes` then holds
         /// what could not be imported exactly (one per line, empty if all was reproduced).
@@ -565,6 +598,34 @@ fn color_string(c: [u8; 4]) -> String {
     }
 }
 
+/// Copies of more objects than this are put on the clipboard as Zara objects only: turning
+/// them into SVG or PNG would stall the copy for little gain.
+const CLIP_SVG_LIMIT: usize = 200_000;
+const CLIP_PNG_LIMIT: usize = 20_000;
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if c.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 fn level_scale(zi: i32) -> f32 {
     2f32.powf(zi as f32 / 4.0)
 }
@@ -605,6 +666,10 @@ pub struct BackendRust {
     style_stroke_width: f64,
     file_path: QString,
     import_notes: QString,
+    /// The last thing copied, ready to be turned into clipboard formats.
+    clip: Option<zara_doc::Clip>,
+    /// Pastes since the last copy (-1 after a cut, so the first paste is in place).
+    paste_step: i32,
     modified: bool,
     /// `Editor::state_id` when the document was last opened or saved.
     saved_state: u64,
@@ -758,6 +823,8 @@ impl Default for BackendRust {
             style_stroke_width: 1.0,
             file_path: QString::default(),
             import_notes: QString::default(),
+            clip: None,
+            paste_step: 0,
             modified: false,
             saved_state: 0,
             snap_grid: false,
@@ -1139,6 +1206,29 @@ impl BackendRust {
     }
 
     /// The layer new shapes go on: the chosen one if it still exists, else the top layer.
+    /// Put `clip` on top of `parent`, select it and repaint. Returns an error message or "".
+    fn place_clip(
+        &mut self,
+        clip: &zara_doc::Clip,
+        parent: zara_doc::ObjId,
+        offset: f64,
+    ) -> Result<usize, String> {
+        let Some(ed) = self.editor.as_mut() else {
+            return Err("Nothing to paste into".into());
+        };
+        ed.seal();
+        let (roots, dirty) = ed
+            .paste_clip(clip, parent, zara_doc::kurbo::Vec2::new(offset, offset))
+            .map_err(|e| format!("Could not paste: {e:?}"))?;
+        self.node_obj = None;
+        self.node_sel = None;
+        self.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+        self.rebuild_scene();
+        self.selection.set(&roots);
+        self.request_tiles();
+        Ok(roots.len())
+    }
+
     fn target_layer(&self) -> Option<zara_doc::ObjId> {
         let ed = self.editor.as_ref()?;
         self.active_layer
@@ -1940,7 +2030,7 @@ impl qobject::Backend {
         }
     }
 
-    pub fn import_svg(mut self: Pin<&mut Self>, path: &QString) -> QString {
+    pub fn import_svg(self: Pin<&mut Self>, path: &QString) -> QString {
         let p = String::from(path);
         let data = match std::fs::read(&p) {
             Ok(d) => d,
@@ -1949,6 +2039,11 @@ impl qobject::Backend {
         let name = std::path::Path::new(&p)
             .file_name()
             .map_or_else(|| "SVG".to_string(), |n| n.to_string_lossy().into_owned());
+        self.import_svg_data(&data, name)
+    }
+
+    /// Place an SVG at the centre of the view as one group, selected, in one undo step.
+    fn import_svg_data(mut self: Pin<&mut Self>, data: &[u8], name: String) -> QString {
         let result = {
             let this = self.as_mut().rust_mut().get_mut();
             // Put the drawing's centre at the centre of what is on screen.
@@ -1968,7 +2063,7 @@ impl qobject::Backend {
                 center: Some(centre),
                 system_fonts: true,
             };
-            zara_interop::import_svg(ed, layer, &data, &opts)
+            zara_interop::import_svg(ed, layer, data, &opts)
                 .map(|imp| (imp.root, imp.dirty, imp.report))
                 .map_err(|e| e.to_string())
         };
@@ -1993,6 +2088,135 @@ impl qobject::Backend {
             }
             Err(e) => QString::from(e),
         }
+    }
+
+    pub fn prepare_copy(mut self: Pin<&mut Self>, cut: bool) -> i32 {
+        let this = self.as_mut().rust_mut().get_mut();
+        let clip = this
+            .editor
+            .as_ref()
+            .and_then(|ed| zara_doc::Clip::copy(&ed.doc, this.selection.ids()));
+        let n = clip.as_ref().map_or(0, zara_doc::Clip::len);
+        if clip.is_some() {
+            this.clip = clip;
+            this.paste_step = if cut { -1 } else { 0 };
+        }
+        n as i32
+    }
+
+    /// The prepared clip as a throwaway document, laid out as it was copied.
+    fn clip_document(&self) -> Option<Editor> {
+        let clip = self.clip.as_ref()?;
+        let mut ed = Editor::new();
+        let layer = *ed.doc.roots().first()?;
+        ed.paste_clip(clip, layer, zara_doc::kurbo::Vec2::ZERO)
+            .ok()?;
+        Some(ed)
+    }
+
+    pub fn clip_zara(&self) -> QString {
+        self.clip
+            .as_ref()
+            .map_or_else(QString::default, |c| QString::from(c.to_json()))
+    }
+
+    pub fn clip_svg(&self) -> QString {
+        // Writing a huge selection as SVG would stall the copy for no practical gain.
+        match self.clip.as_ref() {
+            Some(c) if c.node_count() <= CLIP_SVG_LIMIT => {}
+            _ => return QString::default(),
+        }
+        self.clip_document().map_or_else(QString::default, |ed| {
+            QString::from(zara_doc::svg::to_svg(&ed.doc))
+        })
+    }
+
+    pub fn clip_png(&self) -> QString {
+        match self.clip.as_ref() {
+            Some(c) if c.node_count() <= CLIP_PNG_LIMIT => {}
+            _ => return QString::default(),
+        }
+        let Some(ed) = self.clip_document() else {
+            return QString::default();
+        };
+        let Some(area) = zara_interop::content_area(&ed.doc) else {
+            return QString::default();
+        };
+        // 2x for sharp pasting into other programs, but never beyond 4096 px on a side.
+        let side = area.width().max(area.height()).max(1.0);
+        let dpi = (4096.0 * 96.0 / side).clamp(1.0, 192.0);
+        let opts = zara_interop::PngOptions {
+            dpi,
+            background: zara_interop::Background::Transparent,
+            area: Some(area),
+        };
+        let mut out = Vec::new();
+        match zara_interop::export_png(&ed.doc, &opts, &mut out) {
+            Ok(_) => QString::from(base64(&out)),
+            Err(_) => QString::default(),
+        }
+    }
+
+    pub fn paste(mut self: Pin<&mut Self>, zara: &QString, in_place: bool) -> QString {
+        let clip = match zara_doc::Clip::from_json(&String::from(zara)) {
+            Ok(c) => c,
+            Err(e) => return QString::from(e.to_string()),
+        };
+        let result = {
+            let this = self.as_mut().rust_mut().get_mut();
+            let Some(layer) = this.target_layer() else {
+                return QString::from("Nothing to paste into");
+            };
+            let offset = if in_place {
+                0.0
+            } else {
+                10.0 * f64::from(this.paste_step + 1)
+            };
+            let r = this.place_clip(&clip, layer, offset);
+            if r.is_ok() && !in_place {
+                this.paste_step += 1;
+            }
+            r
+        };
+        self.sync();
+        match result {
+            Ok(_) => QString::default(),
+            Err(e) => QString::from(e),
+        }
+    }
+
+    pub fn paste_svg(self: Pin<&mut Self>, svg: &QString) -> QString {
+        let text = String::from(svg);
+        if !text.contains("<svg") {
+            return QString::from("The clipboard text is not an SVG image");
+        }
+        self.import_svg_data(text.as_bytes(), "Pasted SVG".to_string())
+    }
+
+    pub fn duplicate(mut self: Pin<&mut Self>) -> i32 {
+        let n = {
+            let this = self.as_mut().rust_mut().get_mut();
+            let Some(ed) = this.editor.as_ref() else {
+                return 0;
+            };
+            let Some(clip) = zara_doc::Clip::copy(&ed.doc, this.selection.ids()) else {
+                return 0;
+            };
+            // Next to the original: in the first object's parent, on top.
+            let parent = this
+                .selection
+                .ids()
+                .iter()
+                .find_map(|id| ed.doc.node(*id).and_then(|n| n.parent))
+                .filter(|p| ed.doc.node(*p).is_some_and(|n| n.kind.is_container()))
+                .or_else(|| this.target_layer());
+            let Some(parent) = parent else {
+                return 0;
+            };
+            this.place_clip(&clip, parent, 10.0).unwrap_or(0)
+        };
+        self.sync();
+        n as i32
     }
 
     /// The area a PNG export covers: the selection's bounds or everything visible.

@@ -12,7 +12,12 @@ fn main() {
         .qt_module("Quick")
         .qt_module("Qml")
         .file("src/backend.rs")
-        .cpp_files(["cpp/tilecanvas.h", "cpp/tilecanvas.cpp"])
+        .cpp_files([
+            "cpp/tilecanvas.h",
+            "cpp/tilecanvas.cpp",
+            "cpp/clipboard.h",
+            "cpp/clipboard.cpp",
+        ])
         .cc_builder(|cc| {
             cc.include("cpp");
         })

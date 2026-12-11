@@ -1,4 +1,5 @@
 #include "tilecanvas.h"
+#include "clipboard.h"
 
 #include <QQuickWindow>
 #include <cmath>
@@ -338,6 +339,7 @@ QSGNode *TileCanvas::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
 
 void zara_register_types() {
     qmlRegisterType<TileCanvas>("com.zara.app", 1, 0, "TileCanvas");
+    qmlRegisterType<Clipboard>("com.zara.app", 1, 0, "Clipboard");
 }
 
 void zara_canvas_set_tile(QObject *canvas, int zoom, int x, int y, const uint8_t *rgba, uint8_t *owner) {

@@ -289,3 +289,40 @@ fn a_big_export_streams_in_bounded_time_and_is_correct() {
     assert!(near(d.at(1200, 1000), [0xcc, 0x33, 0x33]));
     assert!(near(d.at(3000, 600), [0xff, 0xcc, 0x00]));
 }
+
+/// What the app puts on the clipboard for "copy everything": the clip laid into a throwaway
+/// document, then written as SVG and PNG. Both must be the picture that was copied.
+#[test]
+fn a_copy_renders_to_the_same_picture_as_the_original() {
+    use zara_doc::{Clip, Editor};
+    let imp = import(ART).unwrap();
+    let all: Vec<_> = imp
+        .ed
+        .doc
+        .roots()
+        .iter()
+        .flat_map(|r| imp.ed.doc.subtree_ids(*r))
+        .collect();
+    let clip = Clip::copy(&imp.ed.doc, &all).unwrap();
+    // Through text and back, as the clipboard does.
+    let clip = Clip::from_json(&clip.to_json()).unwrap();
+    let mut tmp = Editor::new();
+    let layer = tmp.doc.roots()[0];
+    tmp.paste_clip(&clip, layer, zara_doc::kurbo::Vec2::ZERO)
+        .unwrap();
+
+    let opts = PngOptions {
+        background: Background::Transparent,
+        ..Default::default()
+    };
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    export_png(&imp.ed.doc, &opts, &mut a).unwrap();
+    export_png(&tmp.doc, &opts, &mut b).unwrap();
+    assert_eq!(a, b, "the copy's PNG is byte for byte the original's");
+
+    let svg = zara_doc::svg::to_svg(&tmp.doc);
+    let theirs = render_svg(svg.as_bytes(), 400, 300, 1.0).expect("the clipboard SVG is valid");
+    let ours = render_svg(ART.as_bytes(), 400, 300, 1.0).unwrap();
+    let d = diff(&theirs, &ours, 16);
+    assert!(d.differ * 200 <= d.ink, "{} of {} differ", d.differ, d.ink);
+}
