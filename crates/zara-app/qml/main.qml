@@ -25,6 +25,14 @@ ApplicationWindow {
         if (activeTool !== 6) backend.nodeExit()
         if (activeTool !== 7) backend.textExit()
     }
+    // Where the corner-radius handle of the selected rectangle is, in world space, or null. The
+    // sum only lists what the position depends on, so the binding is re-evaluated when any of it changes.
+    readonly property var radiusPos: {
+        var dep = backend.cornerRadius + backend.selX + backend.selY + backend.selW + backend.selH
+                  + backend.selectionCount + backend.objectCount + canvas.scale
+        var s = backend.radiusHandle(canvas.scale)
+        return s === "" ? null : JSON.parse(s)
+    }
     // Keys for the text being edited, from the key handler on the canvas. See Backend::text_key.
     function textKey(e) {
         var ctrl = (e.modifiers & Qt.ControlModifier) !== 0
@@ -625,6 +633,7 @@ ApplicationWindow {
             cursorShape: {
                 if (toolNow === 3) return mode === 4 ? Qt.ClosedHandCursor : Qt.OpenHandCursor
                 if (toolNow === 7) return Qt.IBeamCursor
+                if (toolNow <= 2 && (hoverRadius || mode === 10)) return Qt.PointingHandCursor
                 if (toolNow > 2 || (toolNow >= 0 && mode !== 2 && hoverHandle < 0)) return Qt.CrossCursor
                 if (mode === 1 && dragging) return Qt.ClosedHandCursor
                 var h = mode === 2 ? handle : hoverHandle
@@ -641,6 +650,7 @@ ApplicationWindow {
             property int mode: -1
             property int handle: -1             // handle being dragged (0-7 scale, 8 rotate)
             property int hoverHandle: -1
+            property bool hoverRadius: false    // the pointer is over the corner-radius handle
             property bool dragging: false
             property bool finishing: false      // drop finished; waiting for tiles before hiding the overlay
             property real startX: 0
@@ -657,6 +667,12 @@ ApplicationWindow {
             // Show the dragged layer once the tiles beneath it no longer contain the objects.
             function applyOverlay() {
                 if (!dragging || (mode !== 1 && mode !== 2)) return
+                // Rectangles and ellipses being scaled are edited live, so there is no layer to
+                // stretch: drop the one that was started.
+                if (backend.liveResize) {
+                    if (canvas.overlayActive) canvas.clearOverlay()
+                    return
+                }
                 if (backend.busy || !canvas.overlayActive) return
                 if (mode === 1) {
                     shown = [1, 0, 0, 1, backend.mvDx * canvas.scale, backend.mvDy * canvas.scale]
@@ -707,6 +723,12 @@ ApplicationWindow {
                     if (closed) mode = -1
                     return
                 }
+                if (root.radiusPos !== null
+                        && backend.radiusHandleHit(canvas.worldX(m.x), canvas.worldY(m.y), canvas.scale)) {
+                    mode = 10                               // the corner-radius handle of a selected rectangle
+                    backend.radiusBegin()
+                    return
+                }
                 if (toolNow >= 0 && toolNow <= 2 && backend.selectionCount > 0) {
                     // A shape tool still lets you scale or rotate what is selected: grabbing one
                     // of its handles works as with the select tool. Anywhere else draws.
@@ -734,11 +756,18 @@ ApplicationWindow {
             onPositionChanged: (m) => {
                 if (!pressed) {
                     if (toolNow === 5) backend.penHover(canvas.worldX(m.x), canvas.worldY(m.y), worldTol())
+                    hoverRadius = toolNow <= 2 && root.radiusPos !== null
+                                  && backend.radiusHandleHit(canvas.worldX(m.x), canvas.worldY(m.y), canvas.scale)
                     hoverHandle = backend.selectionCount > 0
                         ? backend.hitHandle(canvas.worldX(m.x), canvas.worldY(m.y), worldTol(), worldGap()) : -1
                     return
                 }
                 if (mode < 0) return
+                if (mode === 10) {
+                    dragging = true
+                    backend.radiusDrag(canvas.worldX(m.x), canvas.worldY(m.y), canvas.scale)
+                    return
+                }
                 if (mode === 8 || mode === 9) {     // text: select by dragging, or size an area
                     if (!dragging && Math.hypot(m.x - startX, m.y - startY) < 3) return   // still a click
                     dragging = true
@@ -797,6 +826,8 @@ ApplicationWindow {
             onReleased: (m) => {
                 if (mode === 9) {
                     backend.textEnd(canvas.worldX(m.x), canvas.worldY(m.y), dragging)
+                } else if (mode === 10) {
+                    backend.radiusEnd()
                 } else if (mode === 6) {
                     backend.penRelease()
                 } else if (mode === 7) {
@@ -851,6 +882,9 @@ ApplicationWindow {
                     backend.penBackspace()
                 } else if (mode === 7) {
                     backend.nodeRelease()
+                    if (dragging) backend.undo()
+                } else if (mode === 10) {
+                    backend.radiusEnd()
                     if (dragging) backend.undo()
                 }
                 mode = -1
@@ -1036,6 +1070,22 @@ ApplicationWindow {
                     PathLine { x: preview.x1; y: preview.y1 }
                 }
             }
+        }
+
+        // The corner-radius handle: a yellow-edged circle just inside the top edge of a selected rectangle.
+        Rectangle {
+            id: radiusHandleItem
+            readonly property bool shown: root.radiusPos !== null && root.activeTool <= 2
+                                          && (!tool.dragging || tool.mode === 10)
+            visible: shown
+            // Same size and stroke as the corner handles (8 px, white, 1 px border), a circle, in yellow.
+            width: 8; height: 8
+            radius: width / 2
+            color: "white"
+            border.color: tool.mode === 10 ? "#e09b00" : "#f5b400"
+            border.width: 1
+            x: shown ? root.radiusPos[0] * canvas.scale - canvas.panX / canvas.dpr - width / 2 : 0
+            y: shown ? root.radiusPos[1] * canvas.scale - canvas.panY / canvas.dpr - height / 2 : 0
         }
 
         // The box being dragged for new area text.
@@ -2030,6 +2080,25 @@ ApplicationWindow {
                     drag(hx, hy, hx + 90, hy + 50)
                     log("dragged the corner handle with the rectangle tool still active (expect 1 object, selW grown from "
                         + w0.toFixed(1) + " by about " + (90 / canvas.scale).toFixed(1) + ")")
+                    // Hold a corner drag half way: the rectangle itself is being resized (live), its radius
+                    // kept, with no stretched layer. Then abort it, as a second finger would: all restored.
+                    var sw0 = backend.selW, sh0 = backend.selH
+                    var cx = (backend.selX + backend.selW) * canvas.scale - canvas.panX / canvas.dpr
+                    var cy = (backend.selY + backend.selH) * canvas.scale - canvas.panY / canvas.dpr
+                    tc.mousePress(tool, cx, cy, Qt.LeftButton, Qt.NoModifier)
+                    for (var q = 1; q <= 10; q++) tc.mouseMove(tool, cx + 6 * q, cy + 4 * q, 0, Qt.LeftButton)
+                    log("mid-drag, held (expect live=true, selW " + sw0.toFixed(1) + " -> about " + (sw0 + 60 / canvas.scale).toFixed(1)
+                        + ", radius kept) live=" + backend.liveResize)
+                    tool.abortGesture()
+                    tc.mouseRelease(tool, cx + 60, cy + 40, Qt.LeftButton, Qt.NoModifier)
+                    log("after the abort (expect live=false, selW " + sw0.toFixed(1) + " selH " + sh0.toFixed(1) + ") live=" + backend.liveResize)
+                    // The yellow handle on the top edge sets the corner radius; the pointer's drift off the edge is ignored.
+                    var r0 = backend.cornerRadius
+                    var hp = JSON.parse(backend.radiusHandle(canvas.scale))
+                    var rx = hp[0] * canvas.scale - canvas.panX / canvas.dpr
+                    var ry = hp[1] * canvas.scale - canvas.panY / canvas.dpr
+                    drag(rx, ry, rx + 30, ry + 6)
+                    log("dragged the radius handle 30 px right (expect radius " + r0.toFixed(1) + " + " + (30 / canvas.scale).toFixed(1) + "), size kept")
                     // Away from the handles the rectangle tool still draws.
                     drag(tl * 0.08, th * 0.72, tl * 0.2, th * 0.9)
                     log("dragged on empty canvas (expect a second object, selected, radius 24)")
@@ -2041,7 +2110,7 @@ ApplicationWindow {
                 save("scaled", function() {
                     var n = 0
                     while (backend.canUndo && n < 10) { backend.undo(); n++ }
-                    log("after " + n + " undos (expect 4: draw, scale, draw, radius; empty) modified=" + backend.modified)
+                    log("after " + n + " undos (expect 5: draw, scale, radius drag, draw, radius; empty) modified=" + backend.modified)
                 })
             } else if (stage === 4) {
                 stage = 5

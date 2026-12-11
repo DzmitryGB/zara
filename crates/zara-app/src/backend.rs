@@ -98,6 +98,9 @@ pub mod qobject {
         #[qproperty(f64, corner_radius, cxx_name = "cornerRadius")]
         #[qproperty(f64, new_corner_radius, cxx_name = "newCornerRadius")]
         #[qproperty(bool, rect_selected, cxx_name = "rectSelected")]
+        /// A scale drag is editing rectangles or ellipses live (no stretched overlay): their
+        /// corner radius and border must keep their size, which a bitmap cannot show.
+        #[qproperty(bool, live_resize, cxx_name = "liveResize")]
         #[qproperty(bool, text_editing, cxx_name = "textEditing")]
         #[qproperty(QString, text_frame, cxx_name = "textFrame")]
         #[qproperty(QString, text_selection, cxx_name = "textSelection")]
@@ -418,6 +421,31 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "applyCornerRadius"]
         fn apply_corner_radius(self: Pin<&mut Backend>, radius: f64);
+
+        /// Where the selected rectangle's corner-radius handle is, as `[x, y]` in world space
+        /// (`""` when the selection is not exactly one rectangle, or it is too small on
+        /// screen). `scale` is screen pixels per world unit.
+        #[qinvokable]
+        #[cxx_name = "radiusHandle"]
+        fn radius_handle(self: &Backend, scale: f64) -> QString;
+
+        /// Is world point (x, y) on the radius handle?
+        #[qinvokable]
+        #[cxx_name = "radiusHandleHit"]
+        fn radius_handle_hit(self: &Backend, x: f64, y: f64, scale: f64) -> bool;
+
+        /// Start, continue and end a drag of the radius handle. The drag is one undo step.
+        #[qinvokable]
+        #[cxx_name = "radiusBegin"]
+        fn radius_begin(self: Pin<&mut Backend>);
+
+        #[qinvokable]
+        #[cxx_name = "radiusDrag"]
+        fn radius_drag(self: Pin<&mut Backend>, x: f64, y: f64, scale: f64);
+
+        #[qinvokable]
+        #[cxx_name = "radiusEnd"]
+        fn radius_end(self: Pin<&mut Backend>);
 
         /// Installed font families, as a JSON array of names.
         #[qinvokable]
@@ -743,6 +771,11 @@ pub struct BackendRust {
     corner_radius: f64,
     new_corner_radius: f64,
     rect_selected: bool,
+    live_resize: bool,
+    /// The selected shapes as they were when a live resize drag began, and whether it has
+    /// edited the document yet.
+    live: Option<Vec<Node>>,
+    live_edited: bool,
     text_editing: bool,
     text_frame: QString,
     text_selection: QString,
@@ -897,6 +930,13 @@ fn apply_style_change(s: &mut TextStyle, v: &serde_json::Value) {
     }
 }
 
+/// The radius handle sits this many screen pixels beyond the end of the corner arc, and is
+/// grabbed within this many pixels.
+/// Merge key of the edits one live resize drag makes.
+const LIVE_RUN: u64 = 0x4C49_5645;
+const RADIUS_GAP_PX: f64 = 16.0;
+const RADIUS_TOL_PX: f64 = 8.0;
+
 const FLAG_CONSTRAIN: i32 = 1;
 const FLAG_FROM_CENTER: i32 = 2;
 /// Skip snapping for this update (the user is holding the bypass key).
@@ -991,6 +1031,9 @@ impl Default for BackendRust {
             corner_radius: 0.0,
             new_corner_radius: 0.0,
             rect_selected: false,
+            live_resize: false,
+            live: None,
+            live_edited: false,
             text_editing: false,
             text_frame: QString::default(),
             text_selection: QString::default(),
@@ -1509,6 +1552,69 @@ impl BackendRust {
         self.text = Some(session);
         self.selection.set(&[id]);
         true
+    }
+
+    /// The one selected rectangle whose radius the on-canvas handle edits.
+    fn radius_target(&self) -> Option<ObjId> {
+        let ed = self.editor.as_ref()?;
+        match self.selection.ids() {
+            [id] if matches!(ed.doc.node(*id)?.kind, Kind::Rect { .. }) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Is everything selected a rectangle or an ellipse (so a scale drag can resize it live)?
+    fn live_eligible(&self) -> bool {
+        let Some(ed) = &self.editor else {
+            return false;
+        };
+        !self.selection.is_empty()
+            && self.selection.ids().iter().all(|id| {
+                matches!(
+                    ed.doc.node(*id).map(|n| &n.kind),
+                    Some(Kind::Rect { .. } | Kind::Ellipse { .. })
+                )
+            })
+    }
+
+    /// Switch a scale drag from the stretched overlay to editing the shapes themselves: show
+    /// them again in the tiles, and remember what they looked like to start from each frame.
+    fn start_live(&mut self) {
+        let Some(ed) = self.editor.as_mut() else {
+            return;
+        };
+        ed.seal();
+        let originals = self
+            .selection
+            .ids()
+            .iter()
+            .filter_map(|id| ed.doc.node(*id).cloned())
+            .collect();
+        self.live = Some(originals);
+        self.live_edited = false;
+        self.move_active = false;
+        self.overlay_scene = None;
+        self.scene = self.full_scene.clone();
+    }
+
+    /// Apply the drag's current transform to the original shapes. Absolute, so frames do not
+    /// pile up, and all of them are one undo step.
+    fn apply_live(&mut self) {
+        let xf = self.xform;
+        if xf == Affine::IDENTITY && !self.live_edited {
+            return;
+        }
+        let dirty = {
+            let (Some(ed), Some(originals)) = (self.editor.as_mut(), self.live.as_ref()) else {
+                return;
+            };
+            let cmd = ed.doc.transform_command_from(originals, xf);
+            ed.exec_merging(cmd, LIVE_RUN).ok().flatten()
+        };
+        self.live_edited = true;
+        if dirty.is_some() {
+            self.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+        }
     }
 
     /// The text object under `p`, if the topmost thing there is text.
@@ -2224,6 +2330,58 @@ impl qobject::Backend {
         if self.rect_selected != found.is_some() {
             self.as_mut().set_rect_selected(found.is_some());
         }
+    }
+
+    pub fn radius_handle(&self, scale: f64) -> QString {
+        let handle = self
+            .radius_target()
+            .zip(self.editor.as_ref())
+            .and_then(|(id, ed)| handles::radius_handle(&ed.doc, id, RADIUS_GAP_PX, scale));
+        match handle {
+            Some(h) => QString::from(format!("[{}, {}]", h.pos.x, h.pos.y).as_str()),
+            None => QString::default(),
+        }
+    }
+
+    pub fn radius_handle_hit(&self, x: f64, y: f64, scale: f64) -> bool {
+        let handle = self
+            .radius_target()
+            .zip(self.editor.as_ref())
+            .and_then(|(id, ed)| handles::radius_handle(&ed.doc, id, RADIUS_GAP_PX, scale));
+        handle.is_some_and(|h| (h.pos - Point::new(x, y)).hypot() * scale <= RADIUS_TOL_PX)
+    }
+
+    pub fn radius_begin(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().get_mut().seal_history();
+    }
+
+    pub fn radius_drag(mut self: Pin<&mut Self>, x: f64, y: f64, scale: f64) {
+        let radius = {
+            let this = self.as_mut().rust_mut().get_mut();
+            let Some(id) = this.radius_target() else {
+                return;
+            };
+            let Some(ed) = this.editor.as_mut() else {
+                return;
+            };
+            let Some(r) =
+                handles::radius_from_point(&ed.doc, id, Point::new(x, y), RADIUS_GAP_PX, scale)
+            else {
+                return;
+            };
+            let dirty = ed.set_corner_radius(&[id], r).ok().flatten();
+            this.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+            r
+        };
+        // Rectangles drawn next start with the radius just set, as with the panel box.
+        if (self.new_corner_radius - radius).abs() > 1e-9 {
+            self.as_mut().set_new_corner_radius(radius);
+        }
+        self.sync();
+    }
+
+    pub fn radius_end(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().get_mut().seal_history();
     }
 
     pub fn apply_corner_radius(mut self: Pin<&mut Self>, radius: f64) {
@@ -3090,11 +3248,12 @@ impl qobject::Backend {
     /// End a drag: apply `xf` to the selection as one undo step, or, if nothing
     /// changed, restore the tiles hidden while it was dragged.
     fn finish_drag(mut self: Pin<&mut Self>, xf: Affine, unchanged: bool) {
-        {
+        let was_live = {
             let this = self.as_mut().rust_mut().get_mut();
-            if !this.move_active {
+            if !this.move_active && this.live.is_none() {
                 return;
             }
+            let live = this.live.take().is_some();
             let bounds = this
                 .editor
                 .as_ref()
@@ -3102,7 +3261,21 @@ impl qobject::Backend {
             this.end_move();
             this.move_box = None;
             this.xform = Affine::IDENTITY;
-            if unchanged || !xf.is_finite() {
+            if live {
+                // The shapes were edited as the drag went; an unchanged or aborted drag takes
+                // the whole run back, anything else just ends it.
+                let mut dirty = None;
+                if let Some(ed) = this.editor.as_mut() {
+                    if (unchanged || !xf.is_finite()) && this.live_edited {
+                        dirty = ed.undo().ok().flatten();
+                    }
+                    ed.seal();
+                }
+                this.live_edited = false;
+                if dirty.is_some() {
+                    this.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+                }
+            } else if unchanged || !xf.is_finite() {
                 if let Some(b) = bounds {
                     this.after_edit(Some(b.inflate(2.0, 2.0)));
                 }
@@ -3111,6 +3284,10 @@ impl qobject::Backend {
                 let dirty = ed.exec(cmd).ok().flatten();
                 this.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
             }
+            live
+        };
+        if was_live {
+            self.as_mut().set_live_resize(false);
         }
         self.as_mut().publish_transform();
         self.as_mut().clear_guides();
@@ -3181,12 +3358,13 @@ impl qobject::Backend {
         flags: i32,
     ) {
         let mut guides = Snapped::default();
+        let mut started_live = false;
         {
             let this = self.as_mut().rust_mut().get_mut();
             let (Some(b), Some(h)) = (this.move_box, Handle::from_index(handle)) else {
                 return;
             };
-            if !this.move_active {
+            if !this.move_active && this.live.is_none() {
                 return;
             }
             let opts = DragOpts {
@@ -3210,9 +3388,24 @@ impl qobject::Backend {
                 }
             }
             this.xform = handles::drag_transform(b, h, from, to, opts);
+            if matches!(h, Handle::Scale(_))
+                && this.live.is_none()
+                && this.move_active
+                && this.live_eligible()
+            {
+                this.start_live();
+                started_live = true;
+            }
+            this.apply_live();
+        }
+        if started_live {
+            self.as_mut().set_live_resize(true);
         }
         self.as_mut().set_guides(&guides);
-        self.publish_transform();
+        self.as_mut().publish_transform();
+        if self.live.is_some() {
+            self.sync(); // the shapes themselves changed: refresh the selection's size and style
+        }
     }
 
     pub fn update_preview(
