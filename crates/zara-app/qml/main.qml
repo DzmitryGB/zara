@@ -423,7 +423,7 @@ ApplicationWindow {
               : backend.breakAtNode()
         var why = {
             reverse: "Select a path to reverse.",
-            toPath: "Select a rectangle or ellipse to convert.",
+            toPath: "Nothing to convert: the selection is already paths. Only rectangles, ellipses and text turn into paths (a rectangle from an import, a paste or a boolean operation already is one).",
             join: "Select open paths with at least three points in total (one path closes itself).",
             "break": "Select an anchor in the middle of an open path, or any anchor of a closed one."
         }
@@ -1087,7 +1087,7 @@ ApplicationWindow {
             }
         }
 
-        // The corner-radius handle: a yellow-edged circle just inside the top edge of a selected rectangle.
+        // The corner-radius handle: a yellow-edged circle on the top edge of a selected rectangle.
         Rectangle {
             id: radiusHandleItem
             readonly property bool shown: root.radiusPos !== null && root.activeTool <= 2
@@ -2057,6 +2057,62 @@ ApplicationWindow {
         }
 
         // Rounded rectangles drawn with real mouse events, then, with the rectangle tool still active,
+        // Convert to Path on a rectangle drawn with the mouse, then after a radius change, a corner
+        // resize and a radius-handle drag: each must convert (status 0), never "nothing to convert".
+        function topathScript() {
+            if (!idle()) return
+            var tl = canvas.width, th = canvas.height
+            function log(what, r) {
+                console.log("topathcheck " + what + ": result=" + r + " objects=" + backend.objectCount + " selected=" + backend.selectionCount
+                            + " rect=" + backend.rectSelected)
+            }
+            function drag(x0, y0, x1, y1) {
+                tc.mousePress(tool, x0, y0, Qt.LeftButton, Qt.NoModifier)
+                for (var i = 1; i <= 10; i++)
+                    tc.mouseMove(tool, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10, 0, Qt.LeftButton)
+                tc.mouseRelease(tool, x1, y1, Qt.LeftButton, Qt.NoModifier)
+            }
+            function convertAndUndo(what) { var r = backend.objectsToPaths(); log(what, r); backend.undo() }
+            var steps = [
+                function() { tc = Qt.createQmlObject('import QtQuick; import QtTest; TestCase { when: false }', root, "tc")
+                             backend.newDocument(); root.activeTool = 0
+                             drag(tl * 0.25, th * 0.3, tl * 0.55, th * 0.6)
+                             convertAndUndo("plain rectangle, rectangle tool still active") },
+                function() { root.activeTool = -1; convertAndUndo("same, select tool") },
+                function() { backend.applyCornerRadius(30); convertAndUndo("after a radius change (panel)") },
+                function() {
+                    var hx = (backend.selX + backend.selW) * canvas.scale - canvas.panX / canvas.dpr
+                    var hy = (backend.selY + backend.selH) * canvas.scale - canvas.panY / canvas.dpr
+                    tc.mousePress(tool, hx, hy, Qt.LeftButton, Qt.NoModifier)
+                    for (var q = 1; q <= 10; q++) tc.mouseMove(tool, hx + 5 * q, hy + 3 * q, 0, Qt.LeftButton)
+                    tc.mouseRelease(tool, hx + 50, hy + 30, Qt.LeftButton, Qt.NoModifier)
+                    convertAndUndo("after a corner resize") },
+                function() {
+                    var rp = backend.radiusHandle(canvas.scale)
+                    if (rp !== "") {
+                        var p = JSON.parse(rp)
+                        var rx = p[0] * canvas.scale - canvas.panX / canvas.dpr, ry = p[1] * canvas.scale - canvas.panY / canvas.dpr
+                        tc.mousePress(tool, rx, ry, Qt.LeftButton, Qt.NoModifier)
+                        for (var q = 1; q <= 6; q++) tc.mouseMove(tool, rx + 4 * q, ry, 0, Qt.LeftButton)
+                        tc.mouseRelease(tool, rx + 24, ry, Qt.LeftButton, Qt.NoModifier)
+                    }
+                    convertAndUndo("after a radius-handle drag") },
+                function() { root.activeTool = 0
+                             drag(tl * 0.1, th * 0.1, tl * 0.2, th * 0.2)
+                             root.pathCmd("toPath")
+                             console.log("topathcheck first press through the panel/menu command: status='" + root.pathOpStatus + "' selected=" + backend.selectionCount)
+                             root.pathCmd("toPath")
+                             console.log("topathcheck second press (already a path): status='" + root.pathOpStatus + "'") },
+            ]
+            if (stage % 2 === 0) {
+                var i = stage / 2
+                if (i >= steps.length) { root.closeConfirmed = true; Qt.quit(); return }
+                steps[i]()
+                stage++
+            } else {
+                stage++
+            }
+        }
         // Stacking order with real key presses. Three overlapping rectangles (red, green, blue, drawn
         // in that order, each pair overlapping where the third does not reach, so every stacking
         // order paints different pixels); then Ctrl+B / Ctrl+F / Ctrl+Shift+B / Ctrl+Shift+F on the blue one. The frames
@@ -2496,6 +2552,7 @@ ApplicationWindow {
             if (kind === "text") { textScript(); return }
             if (kind === "corners") { cornersScript(); return }
             if (kind === "arrange") { arrangeScript(); return }
+            if (kind === "topath") { topathScript(); return }
             if (kind === "bool") { boolScript(); return }
             if (kind === "paths") { pathsScript(); return }
             if (kind === "svg") { svgScript(); return }
