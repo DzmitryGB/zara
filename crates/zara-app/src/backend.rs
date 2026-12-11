@@ -93,6 +93,11 @@ pub mod qobject {
         #[qproperty(bool, pen_closable, cxx_name = "penClosable")]
         /// Text being edited: whether a session is open, and its frame, selection and caret
         /// as SVG path data in world space.
+        /// Rectangle corner radius: of the first selected rectangle (else the radius new ones
+        /// get), the radius new rectangles get, and whether the selection holds a rectangle.
+        #[qproperty(f64, corner_radius, cxx_name = "cornerRadius")]
+        #[qproperty(f64, new_corner_radius, cxx_name = "newCornerRadius")]
+        #[qproperty(bool, rect_selected, cxx_name = "rectSelected")]
         #[qproperty(bool, text_editing, cxx_name = "textEditing")]
         #[qproperty(QString, text_frame, cxx_name = "textFrame")]
         #[qproperty(QString, text_selection, cxx_name = "textSelection")]
@@ -408,6 +413,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "textSetStyle"]
         fn text_set_style(self: Pin<&mut Backend>, json: &QString);
+
+        /// Round the corners of the selected rectangles, and of rectangles drawn from now on.
+        #[qinvokable]
+        #[cxx_name = "applyCornerRadius"]
+        fn apply_corner_radius(self: Pin<&mut Backend>, radius: f64);
 
         /// Installed font families, as a JSON array of names.
         #[qinvokable]
@@ -730,6 +740,9 @@ pub struct BackendRust {
     pen_svg: QString,
     pen_anchors: QString,
     pen_closable: bool,
+    corner_radius: f64,
+    new_corner_radius: f64,
+    rect_selected: bool,
     text_editing: bool,
     text_frame: QString,
     text_selection: QString,
@@ -975,6 +988,9 @@ impl Default for BackendRust {
             pen_svg: QString::default(),
             pen_anchors: QString::default(),
             pen_closable: false,
+            corner_radius: 0.0,
+            new_corner_radius: 0.0,
+            rect_selected: false,
             text_editing: false,
             text_frame: QString::default(),
             text_selection: QString::default(),
@@ -2187,6 +2203,49 @@ impl qobject::Backend {
         }
     }
 
+    /// Publish the corner radius of the first selected rectangle (the panel shows it), or the
+    /// radius new rectangles get when none is selected. Looks at the first few selected
+    /// objects only, so a huge selection costs nothing.
+    fn corner_refresh(mut self: Pin<&mut Self>) {
+        let found = self.editor.as_ref().and_then(|ed| {
+            self.selection
+                .ids()
+                .iter()
+                .take(64)
+                .find_map(|id| match ed.doc.node(*id)?.kind {
+                    Kind::Rect { radius, .. } => Some(radius),
+                    _ => None,
+                })
+        });
+        let shown = found.unwrap_or(self.new_corner_radius);
+        if (self.corner_radius - shown).abs() > 1e-9 {
+            self.as_mut().set_corner_radius(shown);
+        }
+        if self.rect_selected != found.is_some() {
+            self.as_mut().set_rect_selected(found.is_some());
+        }
+    }
+
+    pub fn apply_corner_radius(mut self: Pin<&mut Self>, radius: f64) {
+        let radius = if radius.is_finite() {
+            radius.max(0.0)
+        } else {
+            0.0
+        };
+        if (self.new_corner_radius - radius).abs() > 1e-9 {
+            self.as_mut().set_new_corner_radius(radius);
+        }
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            if let Some(ed) = this.editor.as_mut() {
+                if let Ok(dirty) = ed.set_corner_radius(this.selection.ids(), radius) {
+                    this.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+                }
+            }
+        }
+        self.sync();
+    }
+
     pub fn text_press(mut self: Pin<&mut Self>, x: f64, y: f64, tol: f64, flags: i32) -> i32 {
         let mode = {
             let this = self.as_mut().rust_mut().get_mut();
@@ -2871,6 +2930,7 @@ impl qobject::Backend {
     /// Push the backend state into the QML-visible properties.
     fn sync(mut self: Pin<&mut Self>) {
         self.as_mut().text_refresh();
+        self.as_mut().corner_refresh();
         let snap = self.snapshot();
         self.as_mut().set_object_count(snap.objects);
         self.as_mut().set_selection_count(snap.selected);
@@ -3208,6 +3268,7 @@ impl qobject::Backend {
             else {
                 return;
             };
+            let shape = tools::with_corner_radius(shape, this.new_corner_radius);
             let Some(layer) = this.target_layer() else {
                 return;
             };

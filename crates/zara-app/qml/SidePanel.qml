@@ -13,6 +13,8 @@ Rectangle {
     signal pathCommand(string name)
     // Change some fields of the text style; the argument is a JSON object of just those.
     signal textStyle(string json)
+    // Show the rectangle section (the rectangle tool is active or a rectangle is selected).
+    property bool rectActive: false
     // Show the text section (the text tool is active or text is being edited).
     property bool textActive: false
     property var fonts: []
@@ -134,6 +136,34 @@ Rectangle {
                         valueFromText: (t) => Math.round(parseFloat(t) * 10)
                         onValueModified: panel.backend.setStrokeWidth(value / 10)
                     }
+                }
+            }
+
+            Section {
+                id: rectSection
+                title: "Rectangle"
+                width: column.width
+                visible: panel.rectActive
+                height: visible ? implicitHeight : 0
+
+                Row {
+                    spacing: 8
+                    Label { text: "Corner radius"; anchors.verticalCenter: parent.verticalCenter }
+                    SpinBox {
+                        from: 0; to: 5000; stepSize: 1
+                        editable: true
+                        focusPolicy: Qt.ClickFocus
+                        value: Math.round(panel.backend.cornerRadius)
+                        onValueModified: panel.backend.applyCornerRadius(value)
+                    }
+                }
+                Label {
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    color: "#808080"
+                    text: panel.backend.rectSelected
+                          ? "Applies to the selected rectangles and to ones you draw next."
+                          : "Applies to rectangles you draw next. Too large a radius is capped at half the shorter side."
                 }
             }
 

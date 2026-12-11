@@ -37,6 +37,8 @@ cargo run --release -p zara-app
 | V, R, E, L (or the tool bar) | Select, rectangle, ellipse and line tool; Escape returns to Select |
 | Drag with a shape tool | Draw a shape on the top layer and select it (one undo step) |
 | Shift + shape drag | Square, circle, or a line snapped to 45 degrees |
+| Grab a handle with a shape tool | The selection's scale and rotate handles work under the rectangle, ellipse and line tools too, so a shape just drawn can be adjusted without switching to Select. A drag anywhere else still draws a new shape. |
+| Corner radius | The **Rectangle** section of the side panel (shown with the rectangle tool or a rectangle selected) rounds the selected rectangles and sets the radius for ones drawn next; the preview while drawing is rounded too. The radius is capped at half the shorter side. Changing it by dragging the spin box is one undo step. Scaling a rounded rectangle scales its corners with it. |
 | Alt + shape drag | Draw from the centre |
 | Grid snap button or G | Snap to a grid (shown while on); spacing doubles as you zoom out so lines stay at least 8 px apart |
 | Object snap button or S | Snap to the edges and centres of visible objects (on by default); pink guides show what a drag locked onto |

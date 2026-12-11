@@ -507,6 +507,7 @@ ApplicationWindow {
         id: panel
         backend: backend
         pathStatus: root.pathOpStatus
+        rectActive: root.activeTool === 0 || backend.rectSelected
         textActive: root.activeTool === 7 || backend.textEditing
         onTextStyle: (json) => {
             backend.textSetStyle(json)
@@ -624,7 +625,7 @@ ApplicationWindow {
             cursorShape: {
                 if (toolNow === 3) return mode === 4 ? Qt.ClosedHandCursor : Qt.OpenHandCursor
                 if (toolNow === 7) return Qt.IBeamCursor
-                if (toolNow >= 0) return Qt.CrossCursor
+                if (toolNow > 2 || (toolNow >= 0 && mode !== 2 && hoverHandle < 0)) return Qt.CrossCursor
                 if (mode === 1 && dragging) return Qt.ClosedHandCursor
                 var h = mode === 2 ? handle : hoverHandle
                 switch (h) {
@@ -705,6 +706,16 @@ ApplicationWindow {
                     var closed = backend.penPress(canvas.worldX(m.x), canvas.worldY(m.y), worldTol())
                     if (closed) mode = -1
                     return
+                }
+                if (toolNow >= 0 && toolNow <= 2 && backend.selectionCount > 0) {
+                    // A shape tool still lets you scale or rotate what is selected: grabbing one
+                    // of its handles works as with the select tool. Anywhere else draws.
+                    var gh = backend.hitHandle(canvas.worldX(m.x), canvas.worldY(m.y), worldTol(), worldGap())
+                    if (gh >= 0) {
+                        mode = 2
+                        handle = gh
+                        return
+                    }
                 }
                 if (toolNow >= 0) {                         // a shape tool: the drag draws a new shape
                     mode = 3
@@ -989,6 +1000,7 @@ ApplicationWindow {
             readonly property real y1: backend.pvY1 * s - oy
             Rectangle {
                 visible: root.activeTool === 0
+                radius: Math.min(backend.newCornerRadius * preview.s, Math.min(width, height) / 2)
                 x: preview.x0; y: preview.y0
                 width: preview.x1 - preview.x0; height: preview.y1 - preview.y0
                 color: "#304a90d9"
@@ -1979,6 +1991,64 @@ ApplicationWindow {
             }
         }
 
+        // Rounded rectangles drawn with real mouse events, then, with the rectangle tool still active,
+        // a corner handle dragged to scale what was drawn (it must not draw a second rectangle).
+        property var tc: null
+        function cornersScript() {
+            if (!idle()) return
+            var tl = canvas.width, th = canvas.height
+            function log(what) {
+                console.log("cornercheck " + what + ": objects=" + backend.objectCount + " selected=" + backend.selectionCount
+                            + " rect=" + backend.rectSelected + " radius=" + backend.cornerRadius
+                            + " new=" + backend.newCornerRadius + " selW=" + backend.selW.toFixed(1) + " selH=" + backend.selH.toFixed(1))
+            }
+            function drag(x0, y0, x1, y1) {
+                tc.mousePress(tool, x0, y0, Qt.LeftButton, Qt.NoModifier)
+                for (var i = 1; i <= 10; i++)
+                    tc.mouseMove(tool, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10, 0, Qt.LeftButton)
+                tc.mouseRelease(tool, x1, y1, Qt.LeftButton, Qt.NoModifier)
+            }
+            if (stage === 0) {
+                tc = Qt.createQmlObject('import QtQuick; import QtTest; TestCase { when: false }', root, "tc")
+                backend.newDocument()
+                stage = 1
+                save("before", null, true)
+            } else if (stage === 1) {
+                backend.applyCornerRadius(24)
+                log("radius set with nothing selected (expect new=24, nothing drawn)")
+                root.activeTool = 0
+                drag(tl * 0.25, th * 0.3, tl * 0.55, th * 0.6)
+                log("drew with the mouse (expect 1 object, a rectangle, radius 24)")
+                stage = 2
+            } else if (stage === 2) {
+                stage = 3
+                save("drawn", function() {
+                    // The bottom right handle sits at the corner of the selection box.
+                    var hx = (backend.selX + backend.selW) * canvas.scale - canvas.panX / canvas.dpr
+                    var hy = (backend.selY + backend.selH) * canvas.scale - canvas.panY / canvas.dpr
+                    var w0 = backend.selW
+                    drag(hx, hy, hx + 90, hy + 50)
+                    log("dragged the corner handle with the rectangle tool still active (expect 1 object, selW grown from "
+                        + w0.toFixed(1) + " by about " + (90 / canvas.scale).toFixed(1) + ")")
+                    // Away from the handles the rectangle tool still draws.
+                    drag(tl * 0.08, th * 0.72, tl * 0.2, th * 0.9)
+                    log("dragged on empty canvas (expect a second object, selected, radius 24)")
+                    backend.applyCornerRadius(40)
+                    log("radius 40 on the selection (the new rectangle)")
+                })
+            } else if (stage === 3) {
+                stage = 4
+                save("scaled", function() {
+                    var n = 0
+                    while (backend.canUndo && n < 10) { backend.undo(); n++ }
+                    log("after " + n + " undos (expect 4: draw, scale, draw, radius; empty) modified=" + backend.modified)
+                })
+            } else if (stage === 4) {
+                stage = 5
+                save("undone", null)
+            }
+        }
+
         // Text: type point text, restyle it, make area text by dragging, edit with the keyboard and
         // the mouse, then undo everything and check the picture is exactly as it started.
         function textScript() {
@@ -2292,6 +2362,7 @@ ApplicationWindow {
             if (kind === "pen") { penScript(); return }
             if (kind === "node") { nodeScript(); return }
             if (kind === "text") { textScript(); return }
+            if (kind === "corners") { cornersScript(); return }
             if (kind === "bool") { boolScript(); return }
             if (kind === "paths") { pathsScript(); return }
             if (kind === "svg") { svgScript(); return }
