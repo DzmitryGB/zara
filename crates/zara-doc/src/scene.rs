@@ -1,4 +1,7 @@
+use std::collections::HashMap;
 use std::sync::Arc;
+
+use kurbo::BezPath;
 
 use zara_render::{Cap, Join, Paint as RPaint, PathObj, Scene, Stop, StrokeSpec};
 
@@ -59,11 +62,41 @@ fn stroke(s: &Stroke) -> StrokeSpec {
     }
 }
 
+/// The world-space clip paths that apply to the children of `container`, outermost first
+/// (`None` if nothing clips them). Siblings get the same `Arc`, which is how the renderer
+/// recognises a run of objects that share their clips.
+type ClipCache = HashMap<ObjId, Option<Arc<Vec<BezPath>>>>;
+
+fn clips_for(doc: &Document, container: ObjId, cache: &mut ClipCache) -> Option<Arc<Vec<BezPath>>> {
+    if let Some(c) = cache.get(&container) {
+        return c.clone();
+    }
+    let node = doc.node(container)?;
+    let inherited = node.parent.and_then(|p| clips_for(doc, p, cache));
+    let result = match &node.clip {
+        None => inherited,
+        Some(path) => {
+            let world = doc
+                .world_transform(container)
+                .unwrap_or(kurbo::Affine::IDENTITY);
+            let mut list = inherited.map(|a| a.as_ref().clone()).unwrap_or_default();
+            list.push(world * path.clone());
+            Some(Arc::new(list))
+        }
+    };
+    cache.insert(container, result.clone());
+    result
+}
+
 /// The render object for one shape, or `None` if `id` is not a visible, painted shape.
 ///
 /// Shapes keep their local-space geometry and carry their world transform, so
 /// gradients and stroke widths scale with the object.
 pub fn scene_object(doc: &Document, id: ObjId) -> Option<PathObj> {
+    scene_object_cached(doc, id, &mut ClipCache::new())
+}
+
+fn scene_object_cached(doc: &Document, id: ObjId, cache: &mut ClipCache) -> Option<PathObj> {
     let n = doc.node(id)?;
     if n.kind.is_container() || !doc.is_visible(id) {
         return None;
@@ -71,19 +104,24 @@ pub fn scene_object(doc: &Document, id: ObjId) -> Option<PathObj> {
     if n.style.fill.is_none() && n.style.stroke.is_none() {
         return None;
     }
-    Some(PathObj::styled(
-        id.0,
-        doc.bounds_of(id)?,
-        Arc::new(n.kind.local_path()?),
-        doc.world_transform(id)?,
-        n.style.fill.as_ref().map(paint),
-        n.style.stroke.as_ref().map(stroke),
-    ))
+    let clips = n.parent.and_then(|p| clips_for(doc, p, cache));
+    Some(
+        PathObj::styled(
+            id.0,
+            doc.bounds_of(id)?,
+            Arc::new(n.kind.local_path()?),
+            doc.world_transform(id)?,
+            n.style.fill.as_ref().map(paint),
+            n.style.stroke.as_ref().map(stroke),
+        )
+        .with_clips(clips),
+    )
 }
 
 /// Flatten the visible document into a renderer scene, in paint order.
 pub fn build_scene(doc: &Document) -> Scene {
     let mut objects = Vec::new();
+    let mut cache = ClipCache::new();
     // Depth-first, children in order; hidden subtrees are skipped.
     let mut stack: Vec<ObjId> = doc.roots().iter().rev().copied().collect();
     while let Some(id) = stack.pop() {
@@ -95,7 +133,7 @@ pub fn build_scene(doc: &Document) -> Scene {
             Kind::Layer { children } | Kind::Group { children } => {
                 stack.extend(children.iter().rev().copied());
             }
-            _ => objects.extend(scene_object(doc, id)),
+            _ => objects.extend(scene_object_cached(doc, id, &mut cache)),
         }
     }
     Scene::new(objects)

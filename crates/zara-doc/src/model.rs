@@ -189,6 +189,10 @@ pub struct Node {
     pub style: Style,
     pub visible: bool,
     pub name: Option<String>,
+    /// Limits everything inside a layer or group to this outline (non-zero fill), given in the
+    /// node's own coordinate space, so it moves and scales with the node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<kurbo::BezPath>,
 }
 
 impl Node {
@@ -201,7 +205,13 @@ impl Node {
             style: Style::default(),
             visible: true,
             name: None,
+            clip: None,
         }
+    }
+
+    pub fn with_clip(mut self, clip: kurbo::BezPath) -> Self {
+        self.clip = Some(clip);
+        self
     }
 
     pub fn with_style(mut self, style: Style) -> Self {

@@ -55,6 +55,8 @@ struct Writer {
     defs: String,
     /// Gradient markup (without id) -> id, so equal gradients are written once.
     gradients: HashMap<String, String>,
+    /// Clip outline (path data) -> id of its `<clipPath>`, likewise shared.
+    clips: HashMap<String, String>,
     ids: HashSet<String>,
     bounds: Option<Rect>,
 }
@@ -93,6 +95,10 @@ impl Writer {
                     let _ = write!(attrs, " id=\"{}\"", self.unique_id(name, "group"));
                 }
                 attrs.push_str(&transform);
+                if let Some(clip) = &n.clip {
+                    let id = self.clip_id(clip);
+                    let _ = write!(attrs, " clip-path=\"url(#{id})\"");
+                }
                 let mut inner = String::new();
                 for (i, c) in children.iter().enumerate() {
                     self.node(doc, *c, depth + 1, i, &mut inner);
@@ -249,6 +255,23 @@ impl Writer {
     }
 
     /// An XML-safe id derived from `name`, unique in the file.
+    /// The id of a `<clipPath>` for `path`, writing it to the definitions the first time. The
+    /// outline is in the clipped group's own space, which is the user space of the element
+    /// that references it (its `transform` included), exactly how Zara defines it.
+    fn clip_id(&mut self, path: &BezPath) -> String {
+        let d = path_data(path);
+        if let Some(id) = self.clips.get(&d) {
+            return id.clone();
+        }
+        let id = self.unique_id("clip", "clip");
+        let _ = writeln!(
+            self.defs,
+            "    <clipPath id=\"{id}\">\n      <path d=\"{d}\"/>\n    </clipPath>"
+        );
+        self.clips.insert(d, id.clone());
+        id
+    }
+
     fn unique_id(&mut self, name: &str, fallback: &str) -> String {
         let mut base = String::new();
         for c in name.chars() {

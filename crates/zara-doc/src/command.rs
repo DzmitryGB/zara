@@ -47,6 +47,11 @@ pub enum Command {
         id: ObjId,
         visible: bool,
     },
+    /// Limit a layer or group to an outline (`None` removes the limit).
+    SetClip {
+        id: ObjId,
+        clip: Option<kurbo::BezPath>,
+    },
     /// Rename an object (`None` clears the name).
     SetName {
         id: ObjId,
@@ -127,6 +132,7 @@ impl Document {
                 | Command::Remove { .. }
                 | Command::Move { .. }
                 | Command::SetVisible { .. }
+                | Command::SetClip { .. }
         ) {
             self.structure_epoch += 1;
         }
@@ -221,6 +227,17 @@ impl Document {
                     dirty = union(dirty, self.bounds.get(&c).copied());
                 }
                 Ok((Command::SetVisible { id, visible: old }, dirty))
+            }
+            Command::SetClip { id, clip } => {
+                let n = self.nodes.get_mut(&id).ok_or(DocError::NoSuchNode(id))?;
+                if !n.kind.is_container() {
+                    return Err(DocError::NotAContainer(id));
+                }
+                let old = std::mem::replace(&mut n.clip, clip);
+                // Everything inside may now show more or less; refresh_bounds covers the
+                // whole subtree and reports old and new areas.
+                let dirty = self.refresh_bounds(id);
+                Ok((Command::SetClip { id, clip: old }, dirty))
             }
             Command::SetName { id, name } => {
                 let n = self.nodes.get_mut(&id).ok_or(DocError::NoSuchNode(id))?;

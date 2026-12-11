@@ -120,6 +120,33 @@ impl Document {
         true
     }
 
+    /// The clip paths that apply to `id` (those of its ancestors, outermost first), each with the
+    /// transform that takes the owning node's space to the world.
+    pub fn clips_of(&self, id: ObjId) -> Vec<(kurbo::Affine, &kurbo::BezPath)> {
+        let mut chain = Vec::new();
+        let mut cur = self.nodes.get(&id).and_then(|n| n.parent);
+        while let Some(p) = cur {
+            let Some(n) = self.nodes.get(&p) else { break };
+            if let Some(c) = &n.clip {
+                if let Some(w) = self.world_transform(p) {
+                    chain.push((w, c));
+                }
+            }
+            cur = n.parent;
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// Is the world point `p` inside every clip that applies to `id`?
+    pub fn inside_clips(&self, id: ObjId, p: Point) -> bool {
+        self.clips_of(id).into_iter().all(|(w, c)| {
+            w.determinant().abs() > 1e-12 && crate::geom::winding(c, w.inverse() * p) != 0
+        })
+    }
+
+    /// World-space bounds of a shape, limited to what its ancestors' clips let through;
+    /// `None` if it has no geometry or the clips hide it entirely.
     pub(crate) fn compute_bounds(&self, id: ObjId) -> Option<Rect> {
         let n = self.nodes.get(&id)?;
         let local = n.kind.local_bounds()?;
@@ -130,6 +157,16 @@ impl Document {
                 s.width * 0.5 * mean_scale(world),
                 s.width * 0.5 * mean_scale(world),
             );
+        }
+        for (w, c) in self.clips_of(id) {
+            let c = transform_rect(w, kurbo::Shape::bounding_box(c));
+            // (kurbo's `intersect` clamps disjoint boxes to a zero-size one, so test first.)
+            let (x0, y0) = (r.x0.max(c.x0), r.y0.max(c.y0));
+            let (x1, y1) = (r.x1.min(c.x1), r.y1.min(c.y1));
+            if x1 < x0 || y1 < y0 {
+                return None;
+            }
+            r = Rect::new(x0, y0, x1, y1);
         }
         Some(r)
     }
@@ -300,7 +337,7 @@ impl Document {
         let mut best: Option<(Vec<usize>, ObjId)> = None;
         for e in self.index.locate_in_envelope_intersecting(env) {
             let id = e.data;
-            if !self.is_visible(id) || !self.hits_shape(id, p, tol) {
+            if !self.is_visible(id) || !self.hits_shape(id, p, tol) || !self.inside_clips(id, p) {
                 continue;
             }
             let key = self.order_key(id);
