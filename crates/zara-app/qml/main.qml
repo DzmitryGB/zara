@@ -25,6 +25,13 @@ ApplicationWindow {
     }
     // True while the toolbars and panels are hidden (Tab).
     property bool chromeHidden: false
+    // True while the keyboard is typing into a text box (the canvas's text, or a number box in the
+    // panel), where Tab must stay an ordinary key.
+    function typingInText() {
+        if (backend.textEditing) return true
+        var f = root.activeFocusItem
+        return !!f && f.cursorPosition !== undefined
+    }
     property int activeTool: -1
     // Delete removes the selected objects, except while the node tool has an anchor selected
     // (it removes that) or the pen has a path half drawn (Backspace removes its last anchor).
@@ -479,6 +486,20 @@ ApplicationWindow {
     Action { id: actFit; text: "&Fit All"; shortcut: "Ctrl+0"; onTriggered: root.fitAll() }
     Action { id: actActual; text: "&Actual Size"; shortcut: "Ctrl+1"; onTriggered: root.actualSize() }
     Action { id: actZoomSel; text: "Zoom to &Selection"; shortcut: "Ctrl+2"; enabled: backend.selectionCount > 0; onTriggered: root.zoomSelection() }
+    // Tab hides or shows the dock, the side panel and the menu bar, as in GIMP. F11 is true fullscreen.
+    Action {
+        id: actChrome
+        text: root.chromeHidden ? "Show &Toolbars and Panels" : "Hide &Toolbars and Panels"
+        shortcut: "Tab"
+        enabled: !root.typingInText()
+        onTriggered: root.chromeHidden = !root.chromeHidden
+    }
+    Action {
+        id: actFullscreen
+        text: root.visibility === Window.FullScreen ? "Leave &Fullscreen" : "&Fullscreen"
+        shortcut: "F11"
+        onTriggered: root.visibility = root.visibility === Window.FullScreen ? Window.Windowed : Window.FullScreen
+    }
     ActionGroup { id: sideGroup }
     Action { id: actSideLeft; text: "&Left"; checkable: true; ActionGroup.group: sideGroup; checked: ui.toolbarSide === "left"; onTriggered: ui.toolbarSide = "left" }
     Action { id: actSideRight; text: "&Right"; checkable: true; ActionGroup.group: sideGroup; checked: ui.toolbarSide === "right"; onTriggered: ui.toolbarSide = "right" }
@@ -493,6 +514,7 @@ ApplicationWindow {
     Shortcut { sequences: ["Ctrl+="]; onActivated: actZoomIn.trigger() }
 
     menuBar: MenuBar {
+        visible: !root.chromeHidden
         Menu {
             title: "&File"
             MenuItem { action: actNew }
@@ -555,6 +577,8 @@ ApplicationWindow {
             MenuItem { action: actGrid }
             MenuItem { action: actObjSnap }
             MenuSeparator {}
+            MenuItem { action: actChrome }
+            MenuItem { action: actFullscreen }
             Menu {
                 title: "&Toolbar position"
                 MenuItem { action: actSideLeft }
@@ -577,12 +601,18 @@ ApplicationWindow {
         }
         onPathOp: (op) => root.pathOp(op)
         onPathCommand: (name) => root.pathCmd(name)
-        anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
+        anchors { right: parent.right; top: parent.top; bottom: parent.bottom; rightMargin: root.chromeHidden ? -width : 0 }
+        // It slides out toward its edge and fades; the canvas takes the freed space at once (a
+        // canvas that resized on every animation frame would re-render on every frame).
+        opacity: root.chromeHidden ? 0 : 1
+        visible: opacity > 0.01
+        Behavior on anchors.rightMargin { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: 140 } }
     }
 
     TileCanvas {
         id: canvas
-        anchors { left: parent.left; top: parent.top; bottom: parent.bottom; right: panel.left }
+        anchors { left: parent.left; top: parent.top; bottom: parent.bottom; right: root.chromeHidden ? parent.right : panel.left }
 
         onViewChanged: backend.updateView(width * dpr, height * dpr, panX, panY, zoomIndex, dpr)
 
@@ -1369,9 +1399,13 @@ ApplicationWindow {
     }
 
     Row {
+        id: snapRow
         anchors { right: canvas.right; top: parent.top; margins: 8 }
         spacing: 4
         z: 10
+        opacity: root.chromeHidden ? 0 : 1
+        visible: opacity > 0.01
+        Behavior on opacity { NumberAnimation { duration: 140 } }
         Button { action: actGrid; text: "Grid snap (G)" }
         Button { action: actObjSnap; text: "Object snap (S)" }
     }
@@ -2306,6 +2340,77 @@ ApplicationWindow {
                 stage++
             }
         }
+        // Tab and F11 with real key presses: everything hides and comes back, the canvas takes the freed
+        // space, tool keys and drawing still work while hidden, Tab stays a plain key while text is being
+        // typed, and the frames during the animation keep their pace.
+        property var swaps: []   // frame-swap times, for the pacing check
+        function tabScript() {
+            if (!idle()) return
+            var tl = canvas.width, th = canvas.height
+            function state() {
+                return "hidden=" + root.chromeHidden + " dock=" + (dock.visible ? "on" : "off") + " panel=" + (panel.visible ? "on" : "off")
+                       + " menu=" + (root.menuBar.visible ? "on" : "off") + " snap=" + (snapRow.visible ? "on" : "off")
+                       + " canvas=" + Math.round(canvas.width) + "x" + Math.round(canvas.height) + " window=" + root.width + "x" + root.height
+            }
+            function log(what) { console.log("tabcheck " + what + ": " + state() + " tool=" + root.activeTool + " objects=" + backend.objectCount) }
+            function drag(x0, y0, x1, y1) {
+                tc.mousePress(tool, x0, y0, Qt.LeftButton, Qt.NoModifier)
+                for (var i = 1; i <= 10; i++)
+                    tc.mouseMove(tool, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10, 0, Qt.LeftButton)
+                tc.mouseRelease(tool, x1, y1, Qt.LeftButton, Qt.NoModifier)
+            }
+            function animating() { return root.chromeHidden ? (dock.visible || panel.visible || root.menuBar.visible) : (dock.opacity < 0.99 || panel.opacity < 0.99) }
+            // Re-run this step on the next tick while something is still sliding.
+            function settle() { if (animating() && stash[0]++ < 80) stage -= 2 }
+            function pacing(what) {
+                var t = swaps.slice(stash[1]), d = []
+                for (var i = 1; i < t.length; i++) d.push(t[i] - t[i - 1])
+                d.sort(function(a, b) { return a - b })
+                console.log("tabcheck " + what + ": " + t.length + " frames in " + (Date.now() - stash[2]) + " ms, interval p50="
+                            + (d.length ? d[Math.floor(d.length / 2)] : 0) + " p95=" + (d.length ? d[Math.floor(d.length * 0.95)] : 0) + " max=" + (d.length ? d[d.length - 1] : 0) + " ms")
+            }
+            function press(k) { stash = [0, swaps.length, Date.now()]; tc.keyClick(k, Qt.NoModifier) }
+            // Press Tab with the scenario's own timer paused, so no screenshot grab can land inside the
+            // measured window: only the animation and its frames are timed. Resumes 700 ms later.
+            function measured(what) {
+                stash = [0, swaps.length, Date.now()]
+                running = false
+                tc.keyClick(Qt.Key_Tab, Qt.NoModifier)
+                var t = Qt.createQmlObject('import QtQuick; Timer { interval: 700; running: true; repeat: false }', root, "pace")
+                t.triggered.connect(function() { pacing(what); running = true; t.destroy() })
+            }
+            var steps = [
+                function() { tc = Qt.createQmlObject('import QtQuick; import QtTest; TestCase { when: false }', root, "tc")
+                             root.frameSwapped.connect(function() { swaps.push(Date.now()) })
+                             backend.newDocument(); root.activeTool = 0 },
+                function() { drag(tl * 0.30, th * 0.25, tl * 0.60, th * 0.55); root.activeTool = -1; log("start, one rectangle (expect all on)") },
+                function() { measured("hiding, no screenshot in the window") },
+                function() { settle() },
+                function() { log("after Tab (expect hidden, dock/panel/menu/snap off, canvas as big as the window)") },
+                function() { tc.keyClick(Qt.Key_R); drag(tl * 0.65, th * 0.3, tl * 0.9, th * 0.6) },
+                function() { log("R then a drag while hidden (expect tool=0, objects=2)"); root.activeTool = -1 },
+                function() { measured("showing, no screenshot in the window") },
+                function() { settle() },
+                function() { log("after Tab again (expect all on, canvas back beside the panel)") },
+                function() { root.activeTool = 7; tc.mouseClick(tool, tl * 0.3, th * 0.75, Qt.LeftButton, Qt.NoModifier) },
+                function() { tc.keyClick(Qt.Key_A); console.log("tabcheck typing: textEditing=" + backend.textEditing) },
+                function() { tc.keyClick(Qt.Key_Tab); log("Tab while typing text (expect hidden=false: Tab is an ordinary key there)") },
+                function() { tc.keyClick(Qt.Key_Escape); root.activeTool = -1 },
+                function() { tc.keyClick(Qt.Key_F11); console.log("tabcheck after F11: visibility=" + root.visibility + " (Window.FullScreen=" + Window.FullScreen + ", Windowed=" + Window.Windowed + ")") },
+                function() { tc.keyClick(Qt.Key_F11); console.log("tabcheck after F11 again: visibility=" + root.visibility) },
+            ]
+            if (stage % 2 === 0) {
+                var i = stage / 2
+                if (i >= steps.length) { root.closeConfirmed = true; Qt.quit(); return }
+                steps[i]()
+                stage++
+            } else {
+                var n = (stage - 1) / 2
+                stage++
+                if (n === steps.length - 1) root.closeConfirmed = true
+                save("t" + n, null, n < steps.length - 1)
+            }
+        }
         // The tool dock, with real mouse events: every button, a click on the pill's own background (which
         // must not draw), hover growth, and the four placements, each with a frame saved. The setting is
         // left on "bottom" so a second run can show that it was kept.
@@ -2903,6 +3008,7 @@ ApplicationWindow {
             if (kind === "group") { groupScript(); return }
             if (kind === "fade") { fadeScript(); return }
             if (kind === "dock") { dockScript(); return }
+            if (kind === "tab") { tabScript(); return }
             if (kind === "bool") { boolScript(); return }
             if (kind === "paths") { pathsScript(); return }
             if (kind === "svg") { svgScript(); return }
