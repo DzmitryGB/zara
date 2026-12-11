@@ -20,6 +20,8 @@ in a **single undo step**.
   every curve stays exact; only when contours cross is the outline resolved to polygons and
   refitted (and the report says so).
 - `paint-order: stroke` (the shape is split into a stroke underneath and a fill on top).
+- Raster images (`<image>` with PNG or JPEG data, including `preserveAspectRatio` and `slice`),
+  as image objects that keep their pixels in the document and are exported again to SVG and PDF.
 - Clip paths (also nested ones, several shapes in one clip, bounding-box units, even-odd
   clip rules), as group clips that stay editable data and are exported again as SVG clip paths
   and PDF clips; a clip with no area hides its content, as in a browser.
@@ -36,7 +38,7 @@ in a **single undo step**.
 | Filters (blur, shadows, ...) | ignored |
 | Blend modes | ignored |
 | Pattern fills and strokes | dropped |
-| Images | skipped (raster import comes with M4b) |
+| GIF, WebP and SVG-in-SVG images | skipped (reported) |
 | Gradient `spreadMethod` reflect/repeat | drawn as pad |
 | Radial gradient focal point | drawn centred |
 | Group opacity over overlapping shapes | each shape is faded separately, which differs where they overlap |
@@ -85,7 +87,7 @@ canvas and the PNG export, so paint order, transforms, gradients and strokes mat
 - **Drawn as vectors:** fills and strokes (width, joins, caps, miter limit, dashes), solid
   colours with alpha, linear and radial gradients (with their own transform and per-stop
   alpha). Text is already outlines, so no fonts are embedded. Title and creator are set.
-- **Not yet:** spread methods other than pad (they come in as pad), raster images, multiple
+- **Not yet:** spread methods other than pad (they come in as pad), multiple
   pages or artboards, PDF/A or PDF/X conformance, CMYK.
 - **Speed:** 20,000 stroked shapes take about 0.17 s and give a 447 KB file.
 - **Tested** by rasterising with poppler's `pdftoppm` and comparing with resvg (0 of 120,000

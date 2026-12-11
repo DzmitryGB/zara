@@ -10,6 +10,7 @@ png = "0.18.1"
 usvg = "0.51.0"
 zara-doc = { path = "../zara-doc" }
 zara-render = { path = "../zara-render" }
+zune-jpeg = "0.5.15"
 
 [dev-dependencies]
 resvg = "0.51.0"

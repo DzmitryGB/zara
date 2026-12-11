@@ -298,6 +298,19 @@ fn draw_object(surface: &mut krilla::surface::Surface<'_>, obj: &PathObj, base: 
         base
     };
     surface.push_transform(&transform(t));
+    if let Some(img) = &obj.image {
+        // The picture fills the geometry's box; PDF images are drawn into a w x h box at the
+        // origin, so move to the box's corner first.
+        let b = geometry.control_box();
+        if let (Some(size), Ok(image)) = (
+            krilla::geom::Size::from_wh(b.width() as f32, b.height() as f32),
+            krilla::image::Image::from_png(img.png.clone().into(), true),
+        ) {
+            surface.push_transform(&transform(Affine::translate((b.x0, b.y0))));
+            surface.draw_image(image, size);
+            surface.pop();
+        }
+    }
     if let Some((pt, opacity)) = obj.fill.as_ref().and_then(paint) {
         surface.set_fill(Some(Fill {
             paint: pt,

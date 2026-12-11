@@ -525,3 +525,63 @@ fn an_empty_clip_hides_the_content_and_a_clip_keeps_the_group_selectable_as_one(
     assert_eq!(doc.node(art).unwrap().name.as_deref(), Some("art"));
     assert!(doc.node(art).unwrap().clip.is_some());
 }
+
+const CHECKER: &str = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAHUlEQVR4nGP4z8DwHxmjcf9jiNBAAboApgaaKwAAgxd/gS8PzE0AAAAASUVORK5CYII=";
+
+fn picture_svg(extra: &str) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">
+          <rect width="200" height="120" fill="#ddd"/>
+          <image x="20" y="10" width="160" height="100" {extra} href="data:image/png;base64,{CHECKER}"/>
+        </svg>"##
+    )
+}
+
+#[test]
+fn pictures_are_imported_and_match_resvg() {
+    for (what, extra) in [
+        (
+            "stretched (preserveAspectRatio none)",
+            "preserveAspectRatio=\"none\"",
+        ),
+        ("fitted and centred (the default)", ""),
+        ("sliced", "preserveAspectRatio=\"xMidYMid slice\""),
+        (
+            "rotated and scaled",
+            "transform=\"rotate(8 100 60) scale(0.9)\" preserveAspectRatio=\"none\"",
+        ),
+    ] {
+        let (d, imp) = compare(&picture_svg(extra), 400.0);
+        println!("{what}: {} of {} drawn pixels differ", d.differ, d.ink);
+        assert!(d.ink > 1000, "{what}: nothing drawn");
+        // Scaling filters differ along the cell edges only.
+        assert!(
+            d.differ * 100 <= d.ink * 3,
+            "{what}: {} of {} differ",
+            d.differ,
+            d.ink
+        );
+        assert!(
+            !imp.import.report.notes.iter().any(|n| n.contains("image")),
+            "{what}: {:?}",
+            imp.import.report.notes
+        );
+        let found = zara_doc::build_scene(&imp.ed.doc)
+            .objects
+            .iter()
+            .filter(|o| o.image.is_some())
+            .count();
+        assert_eq!(found, 1, "{what}");
+    }
+}
+
+#[test]
+fn unsupported_or_broken_pictures_are_reported_not_fatal() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40">
+      <image width="30" height="30" href="data:image/png;base64,AAAA"/>
+      <image x="30" width="30" height="30" href="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"/>
+      <rect y="30" width="60" height="10" fill="#000"/>
+    </svg>"##;
+    let imp = import(svg).unwrap();
+    assert_eq!(shapes_in(&imp), 1, "only the rectangle remains");
+}

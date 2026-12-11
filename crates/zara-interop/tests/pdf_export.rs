@@ -300,3 +300,44 @@ fn clipped_groups_are_clipped_in_the_svg_export_too() {
     println!("clipped svg round trip: {} of {} differ", d.differ, d.ink);
     assert!(d.differ * 200 <= d.ink, "{} of {} differ", d.differ, d.ink);
 }
+
+const PICTURE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">
+  <rect width="200" height="120" fill="#ddd"/>
+  <image x="20" y="10" width="160" height="100" preserveAspectRatio="none" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAHUlEQVR4nGP4z8DwHxmjcf9jiNBAAboApgaaKwAAgxd/gS8PzE0AAAAASUVORK5CYII="/>
+</svg>"##;
+
+#[test]
+fn pictures_are_drawn_in_the_pdf() {
+    let pdf = export(PICTURE, &PdfOptions::default());
+    let Some((w, h, px)) = rasterize(&pdf, 96, "picture") else {
+        return;
+    };
+    assert_eq!((w, h), (200, 120));
+    let at = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        [px[i], px[i + 1], px[i + 2]]
+    };
+    // The 8x8 picture has 4x4-pixel red / blue blocks: red top-left and bottom-right.
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) < 24);
+    assert!(near(at(40, 25), [255, 0, 0]), "top left {:?}", at(40, 25));
+    assert!(
+        near(at(160, 25), [0, 0, 255]),
+        "top right {:?}",
+        at(160, 25)
+    );
+    assert!(
+        near(at(40, 95), [0, 0, 255]),
+        "bottom left {:?}",
+        at(40, 95)
+    );
+    assert!(
+        near(at(160, 95), [255, 0, 0]),
+        "bottom right {:?}",
+        at(160, 95)
+    );
+    assert!(
+        near(at(5, 5), [221, 221, 221]),
+        "outside the picture {:?}",
+        at(5, 5)
+    );
+}

@@ -24,8 +24,8 @@ use zara_doc::boolean::{combine, BoolOp};
 use zara_doc::fillrule::even_odd_to_non_zero;
 use zara_doc::kurbo::{Affine, BezPath, Point, Rect};
 use zara_doc::{
-    Cap, Command, Dash, DocError, Editor, GradientStop, Join, Kind, Node, ObjId, Paint, Stroke,
-    Style, SubTree,
+    Cap, Command, Dash, DocError, Editor, GradientStop, ImageData, Join, Kind, Node, ObjId, Paint,
+    Stroke, Style, SubTree,
 };
 
 /// How to place and name the imported drawing.
@@ -277,7 +277,7 @@ impl Builder {
                     }
                 }
                 UNode::Path(p) => self.path(ed, p, parent, opacity),
-                UNode::Image(_) => self.note("image skipped"),
+                UNode::Image(img) => self.image(ed, img, parent),
                 UNode::Text(t) => self.visit(ed, t.flattened(), parent, opacity),
             }
         }
@@ -326,6 +326,36 @@ impl Builder {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// A raster picture. usvg has already worked out `preserveAspectRatio` and put the
+    /// result in the enclosing group's transform, so the picture sits at the origin at its
+    /// own pixel size (plus a clip group for `slice`).
+    fn image(&mut self, ed: &mut Editor, img: &usvg::Image, parent: usize) {
+        if !img.is_visible() {
+            return;
+        }
+        let data = match img.kind() {
+            usvg::ImageKind::PNG(bytes) => ImageData::from_png(bytes.to_vec()),
+            usvg::ImageKind::JPEG(bytes) => decode_jpeg(bytes),
+            usvg::ImageKind::GIF(_) => return self.note("GIF image skipped"),
+            usvg::ImageKind::WEBP(_) => return self.note("WebP image skipped"),
+            usvg::ImageKind::SVG(_) => return self.note("image of an SVG file skipped"),
+        };
+        match data {
+            Ok(image) => {
+                let id = ed.doc.alloc_id();
+                let size = img.size();
+                let kind = Kind::Image {
+                    w: f64::from(size.width()),
+                    h: f64::from(size.height()),
+                    image,
+                };
+                self.push(parent, Node::new(id, kind));
+                self.shapes += 1;
+            }
+            Err(_) => self.note("image skipped (unreadable, unsupported or too large)"),
         }
     }
 
@@ -577,6 +607,28 @@ pub fn font_resolver() -> usvg::FontdbResolver {
 }
 
 /// How many paths are under `g`, to tell whether group opacity can differ from per-shape fading.
+/// Decode a JPEG into an image object's PNG form.
+fn decode_jpeg(bytes: &[u8]) -> Result<ImageData, String> {
+    let mut dec =
+        zune_jpeg::JpegDecoder::new(zune_jpeg::zune_core::bytestream::ZCursor::new(bytes));
+    let px = dec
+        .decode()
+        .map_err(|e| format!("unreadable JPEG: {e:?}"))?;
+    let info = dec.info().ok_or("unreadable JPEG")?;
+    let (w, h) = (usize::from(info.width), usize::from(info.height));
+    let rgba: Vec<u8> = match px.len() {
+        n if n == w * h * 3 => px
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|c| [c[0], c[1], c[2], 255])
+            .collect(),
+        n if n == w * h => px.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        _ => return Err("unsupported JPEG colour format".into()),
+    };
+    ImageData::from_rgba(w as u32, h as u32, &rgba)
+}
+
 fn count_shapes(g: &usvg::Group) -> usize {
     g.children()
         .iter()
@@ -584,7 +636,7 @@ fn count_shapes(g: &usvg::Group) -> usize {
             UNode::Group(sub) => count_shapes(sub),
             UNode::Path(_) => 1,
             UNode::Text(t) => count_shapes(t.flattened()),
-            UNode::Image(_) => 0,
+            UNode::Image(_) => 1,
         })
         .sum()
 }
