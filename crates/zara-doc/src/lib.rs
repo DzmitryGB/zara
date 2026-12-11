@@ -20,6 +20,7 @@ mod scene;
 mod selection;
 pub mod snap;
 pub mod svg;
+pub mod textsession;
 pub mod tools;
 
 pub use clip::{Clip, ClipError, CLIP_MIME, CLIP_VERSION};

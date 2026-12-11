@@ -1,0 +1,290 @@
+//! Editing text on the canvas: a caret and selection over one text object (or over text that
+//! will exist as soon as the first character is typed), driven by keys and mouse positions.
+//!
+//! Typing, deleting and pasting merge into one undo step per run; moving the caret or
+//! clicking ends the run. A new text object is created by the first character typed, in the
+//! same undo step as that run, so clicking with the text tool and leaving again changes
+//! nothing.
+
+use kurbo::{Affine, BezPath, Line, Point, Rect, Shape};
+use zara_text::edit::{self, Key, Selection as TextSel};
+use zara_text::{layout, TextStyle};
+
+use crate::tools::{text_shape, NewShape};
+use crate::{Command, DocError, Editor, Kind, Node, ObjId, SubTree};
+
+/// Merge key of the typing runs (no other edit uses it).
+const TEXT_RUN: u64 = 0x5445_5854;
+
+/// What editing text has put on the canvas: SVG path data in world space.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Overlay {
+    /// The text box.
+    pub frame: String,
+    /// The selected characters (empty when nothing is selected).
+    pub selection: String,
+    /// The caret, a line.
+    pub caret: String,
+}
+
+/// The outcome of a key.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeyResult {
+    /// The text changed (so the document did).
+    pub changed: bool,
+    /// The area to repaint.
+    pub dirty: Option<Rect>,
+    /// The text object this key created, when it was the first character typed.
+    pub created: Option<ObjId>,
+}
+
+pub struct TextSession {
+    obj: Option<ObjId>,
+    /// Where a not-yet-created text will go (top-left, world) and its wrap width.
+    pending: Option<(Point, Option<f64>)>,
+    /// The style of a not-yet-created text.
+    style: TextStyle,
+    pub sel: TextSel,
+}
+
+impl TextSession {
+    /// Edit the existing text object `id`, caret at its end.
+    pub fn edit(ed: &mut Editor, id: ObjId) -> Option<Self> {
+        let Kind::Text { text, style, .. } = &ed.doc.node(id)?.kind else {
+            return None;
+        };
+        let end = text.len();
+        let style = style.clone();
+        ed.seal();
+        Some(Self {
+            obj: Some(id),
+            pending: None,
+            style,
+            sel: TextSel::at(end),
+        })
+    }
+
+    /// Start text that will appear at `at` (top-left, world) once something is typed. With
+    /// `width` it is area text that wraps there.
+    pub fn start_new(ed: &mut Editor, at: Point, width: Option<f64>, style: TextStyle) -> Self {
+        ed.seal();
+        Self {
+            obj: None,
+            pending: Some((at, width)),
+            style,
+            sel: TextSel::default(),
+        }
+    }
+
+    /// The text object being edited (`None` while nothing has been typed into a new one).
+    pub fn object(&self) -> Option<ObjId> {
+        self.obj
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.obj.is_none()
+    }
+
+    /// Text, style, wrap width and the local-to-world transform of what is being edited.
+    fn parts(&self, ed: &Editor) -> Option<(String, TextStyle, Option<f64>, Affine)> {
+        if let Some(id) = self.obj {
+            let Kind::Text { text, style, width } = &ed.doc.node(id)?.kind else {
+                return None;
+            };
+            return Some((
+                text.clone(),
+                style.clone(),
+                *width,
+                ed.doc.world_transform(id)?,
+            ));
+        }
+        let (at, width) = self.pending?;
+        Some((
+            String::new(),
+            self.style.clone(),
+            width,
+            Affine::translate(at.to_vec2()),
+        ))
+    }
+
+    /// Is the session still valid? False once its object is gone or is no longer text (after
+    /// an undo, say). Also pulls the selection back inside the text.
+    pub fn refresh(&mut self, ed: &Editor) -> bool {
+        let Some((text, ..)) = self.parts(ed) else {
+            return false;
+        };
+        self.sel.anchor = self.sel.anchor.min(text.len());
+        self.sel.caret = self.sel.caret.min(text.len());
+        true
+    }
+
+    /// Put the caret where a click at world point `p` lands; `extend` keeps the anchor (a
+    /// drag or Shift-click).
+    pub fn place_caret(&mut self, ed: &mut Editor, p: Point, extend: bool) {
+        let Some((text, style, width, world)) = self.parts(ed) else {
+            return;
+        };
+        let local = world.inverse() * p;
+        let l = layout(&text, &style, width);
+        self.sel.move_to(l.hit(local.x, local.y), extend);
+        ed.seal();
+    }
+
+    /// Apply a key. Typing creates the text object when this is the first character.
+    pub fn key(
+        &mut self,
+        ed: &mut Editor,
+        parent: ObjId,
+        key: Key,
+        extend: bool,
+    ) -> Result<KeyResult, DocError> {
+        let Some((text, style, width, _)) = self.parts(ed) else {
+            return Ok(KeyResult::default());
+        };
+        let l = layout(&text, &style, width);
+        let Some(new_text) = edit::apply(&mut self.sel, &text, &l, key, extend) else {
+            ed.seal(); // moving the caret ends the typing run
+            return Ok(KeyResult::default());
+        };
+        if new_text == text {
+            return Ok(KeyResult::default());
+        }
+        let mut out = KeyResult {
+            changed: true,
+            ..Default::default()
+        };
+        if let Some(id) = self.obj {
+            out.dirty = ed.exec_merging(
+                Command::SetKind {
+                    id,
+                    kind: Kind::Text {
+                        text: new_text,
+                        style,
+                        width,
+                    },
+                },
+                TEXT_RUN,
+            )?;
+        } else {
+            let (at, width) = self.pending.take().expect("pending without object");
+            let NewShape {
+                kind,
+                transform,
+                style: paint,
+            } = text_shape(at, &new_text, style, width);
+            let id = ed.doc.alloc_id();
+            let index = ed.doc.node(parent).map_or(0, |n| n.kind.children().len());
+            let node = Node::new(id, kind)
+                .with_transform(transform)
+                .with_style(paint);
+            ed.seal();
+            out.dirty = ed.exec_merging(
+                Command::Add {
+                    parent: Some(parent),
+                    index,
+                    subtree: SubTree::single(node),
+                },
+                TEXT_RUN,
+            )?;
+            self.obj = Some(id);
+            out.created = Some(id);
+        }
+        Ok(out)
+    }
+
+    /// The text's style (of the object, or of the text about to be created).
+    pub fn style(&self, ed: &Editor) -> TextStyle {
+        self.parts(ed)
+            .map_or_else(|| self.style.clone(), |(_, s, ..)| s)
+    }
+
+    /// Change the style of the text being edited.
+    pub fn set_style(
+        &mut self,
+        ed: &mut Editor,
+        change: impl Fn(&mut TextStyle),
+    ) -> Result<Option<Rect>, DocError> {
+        match self.obj {
+            Some(id) => {
+                let dirty = ed.restyle_text(&[id], change)?;
+                if let Some(Kind::Text { style, .. }) = ed.doc.node(id).map(|n| &n.kind) {
+                    self.style = style.clone();
+                }
+                Ok(dirty)
+            }
+            None => {
+                change(&mut self.style);
+                Ok(None)
+            }
+        }
+    }
+
+    /// The frame, selection and caret to draw, in world space.
+    pub fn overlay(&self, ed: &Editor) -> Overlay {
+        let Some((text, style, width, world)) = self.parts(ed) else {
+            return Overlay::default();
+        };
+        let l = layout(&text, &style, width);
+        let mut frame = Rect::new(0.0, 0.0, width.unwrap_or(l.width).max(2.0), l.height);
+        if let Some(w) = width {
+            frame.x1 = w;
+        }
+        let rects_path = |rects: &[Rect]| {
+            let mut p = BezPath::new();
+            for r in rects {
+                p.extend(r.to_path(0.1));
+            }
+            (world * p).to_svg()
+        };
+        let (a, b) = self.sel.range();
+        let selection = if a == b {
+            String::new()
+        } else {
+            rects_path(&l.selection_rects(a, b))
+        };
+        let c = l.caret(self.sel.caret);
+        let caret = (world * Line::new((c.x0, c.y0), (c.x0, c.y1)).to_path(0.1)).to_svg();
+        Overlay {
+            frame: rects_path(&[frame]),
+            selection,
+            caret,
+        }
+    }
+}
+
+impl Editor {
+    /// Change the style of each text object in `ids` (others are skipped) as one undo step.
+    /// Returns the area to repaint, or `None` when nothing was text.
+    pub fn restyle_text(
+        &mut self,
+        ids: &[ObjId],
+        change: impl Fn(&mut TextStyle),
+    ) -> Result<Option<Rect>, DocError> {
+        let mut cmds = Vec::new();
+        for &id in ids {
+            if let Some(Node {
+                kind: Kind::Text { text, style, width },
+                ..
+            }) = self.doc.node(id)
+            {
+                let mut s = style.clone();
+                change(&mut s);
+                if &s != style {
+                    cmds.push(Command::SetKind {
+                        id,
+                        kind: Kind::Text {
+                            text: text.clone(),
+                            style: s,
+                            width: *width,
+                        },
+                    });
+                }
+            }
+        }
+        match cmds.len() {
+            0 => Ok(None),
+            1 => self.exec(cmds.pop().expect("one command")),
+            _ => self.exec(Command::Batch(cmds)),
+        }
+    }
+}
