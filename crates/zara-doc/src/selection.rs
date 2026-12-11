@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use kurbo::{Affine, Point, Rect};
 
-use crate::{Command, Document, ObjId, Style};
+use crate::{Command, Document, Kind, Node, ObjId, Paint, Style};
 
 /// How a rubber band decides what it selects.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -189,18 +189,32 @@ impl Document {
     /// parent, `xf` is conjugated by the parent's world transform, so a selection
     /// inside a rotated or scaled group still transforms as the user sees it.
     pub fn transform_command(&self, ids: &[ObjId], xf: Affine) -> Command {
-        let cmds = ids
-            .iter()
-            .filter_map(|id| {
-                let n = self.node(*id)?;
-                let parent_world = n
-                    .parent
-                    .and_then(|p| self.world_transform(p))
-                    .unwrap_or(Affine::IDENTITY);
-                let transform = parent_world.inverse() * xf * parent_world * n.transform;
-                Some(Command::SetTransform { id: *id, transform })
-            })
-            .collect();
+        self.transform_nodes(ids.iter().filter_map(|id| self.node(*id)), xf)
+    }
+
+    /// Like `transform_command`, but for nodes as they were at the start of a drag (`originals`,
+    /// copies taken then). The commands set absolute values, so applying them frame after frame
+    /// while the document already holds the previous frame's result still gives exactly what
+    /// `xf` asks of the original shapes.
+    pub fn transform_command_from(&self, originals: &[Node], xf: Affine) -> Command {
+        self.transform_nodes(originals.iter(), xf)
+    }
+
+    fn transform_nodes<'a>(&self, nodes: impl Iterator<Item = &'a Node>, xf: Affine) -> Command {
+        let mut cmds = Vec::new();
+        for n in nodes {
+            let id = n.id;
+            let parent_world = n
+                .parent
+                .and_then(|p| self.world_transform(p))
+                .unwrap_or(Affine::IDENTITY);
+            if let Some(resize) = resize_in_place(id, n, parent_world, xf) {
+                cmds.extend(resize);
+                continue;
+            }
+            let transform = parent_world.inverse() * xf * parent_world * n.transform;
+            cmds.push(Command::SetTransform { id, transform });
+        }
         Command::Batch(cmds)
     }
 
@@ -246,4 +260,93 @@ impl Document {
                 .collect(),
         )
     }
+}
+
+/// A rectangle or ellipse that `xf` merely resizes (an axis-aligned scale in the shape's own
+/// frame) is resized by changing its size, not by scaling its transform, so the corner radius
+/// and the stroke width keep their size, as in PowerPoint and Xara. Returns the commands that
+/// do it, or `None` when the change is anything else (a rotation, a shear, a move, a collapse)
+/// or the shape is something else; the caller then applies `xf` to the transform as usual.
+///
+/// Gradients are re-fitted so they still stretch with the shape, and a rectangle's radius is
+/// kept unless the new size is too small for it. A flip needs no special care: a mirrored
+/// rectangle or ellipse looks the same.
+fn resize_in_place(id: ObjId, n: &Node, parent_world: Affine, xf: Affine) -> Option<Vec<Command>> {
+    if !matches!(n.kind, Kind::Rect { .. } | Kind::Ellipse { .. }) {
+        return None;
+    }
+    let world = parent_world * n.transform;
+    if world.determinant().abs() < 1e-12 {
+        return None;
+    }
+    // What `xf` does, seen from inside the shape: x' = kx x + bx, y' = ky y + by.
+    let b = world.inverse() * xf * world;
+    let c = b.as_coeffs();
+    let (kx, ky, bx, by) = (c[0], c[3], c[4], c[5]);
+    let big = kx.abs().max(ky.abs()).max(1.0);
+    if c[1].abs() > 1e-9 * big || c[2].abs() > 1e-9 * big {
+        return None; // rotated or sheared
+    }
+    if (kx - 1.0).abs() < 1e-9 && (ky - 1.0).abs() < 1e-9 {
+        return None; // a move: nothing to resize
+    }
+    if kx.abs() < 1e-6 || ky.abs() < 1e-6 {
+        return None; // collapsed
+    }
+    let ordered = |a: f64, b: f64| (a.min(b), a.max(b));
+    let (kind, origin) = match n.kind {
+        Kind::Rect { w, h, radius } => {
+            let (x0, x1) = ordered(bx, kx * w + bx);
+            let (y0, y1) = ordered(by, ky * h + by);
+            let (nw, nh) = (x1 - x0, y1 - y0);
+            (
+                Kind::Rect {
+                    w: nw,
+                    h: nh,
+                    radius: crate::tools::clamp_radius(radius, nw, nh),
+                },
+                (x0, y0),
+            )
+        }
+        Kind::Ellipse { rx, ry } => (
+            Kind::Ellipse {
+                rx: rx * kx.abs(),
+                ry: ry * ky.abs(),
+            },
+            (bx, by),
+        ),
+        _ => return None,
+    };
+    // The shape's own frame moves to its new origin; paints are expressed in the old frame, so
+    // they are carried across: old frame, then the resize, then into the new frame.
+    let shift = Affine::translate(origin);
+    let carry = |p: &Paint| -> Paint {
+        let mut p = p.clone();
+        match &mut p {
+            Paint::Linear { transform, .. } | Paint::Radial { transform, .. } => {
+                *transform = shift.inverse() * b * *transform;
+            }
+            Paint::Solid(_) => {}
+        }
+        p
+    };
+    let mut cmds = vec![
+        Command::SetKind { id, kind },
+        Command::SetTransform {
+            id,
+            transform: n.transform * shift,
+        },
+    ];
+    let mut style = n.style.clone();
+    style.fill = style.fill.as_ref().map(carry);
+    if let Some(stroke) = style.stroke.as_mut() {
+        stroke.paint = carry(&stroke.paint);
+    }
+    if style != n.style {
+        cmds.push(Command::SetStyle {
+            id,
+            style: Box::new(style),
+        });
+    }
+    Some(cmds)
 }
