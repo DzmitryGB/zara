@@ -6,9 +6,10 @@ use vello_cpu::color::{AlphaColor, Srgb};
 
 use vello_cpu::kurbo::{Affine, BezPath, Rect as KRect, Stroke};
 use vello_cpu::peniko::{
-    ColorStop, ColorStops, Extend, Gradient, LinearGradientPosition, RadialGradientPosition,
+    ColorStop, ColorStops, Extend, Gradient, ImageSampler, LinearGradientPosition,
+    RadialGradientPosition,
 };
-use vello_cpu::{Pixmap, RenderContext, Resources};
+use vello_cpu::{Image, ImageSource, Pixmap, RenderContext, Resources};
 
 use crate::{
     Cancelled, Paint, PathObj, Renderer, Scene, Stop, TileBuf, TileRequest, Token, TILE_SIZE,
@@ -122,6 +123,27 @@ impl VelloCpuRenderer {
             obj.bounds.x1 as f64,
             obj.bounds.y1 as f64,
         );
+        if let (Some(img), Some(p)) = (&obj.image, path) {
+            // The picture is stretched over the path's box (a rectangle from the origin).
+            if let Some(pixmap) = img.pixmap() {
+                let b = vello_cpu::kurbo::Shape::bounding_box(p.as_ref());
+                if img.width > 0 && img.height > 0 && b.width() > 0.0 && b.height() > 0.0 {
+                    self.ctx.set_paint_transform(
+                        Affine::translate((b.x0, b.y0))
+                            * Affine::scale_non_uniform(
+                                b.width() / f64::from(img.width),
+                                b.height() / f64::from(img.height),
+                            ),
+                    );
+                    self.ctx.set_paint(Image {
+                        image: ImageSource::Pixmap(pixmap.clone()),
+                        sampler: ImageSampler::default(),
+                    });
+                    self.ctx.fill_path(p);
+                    self.ctx.reset_paint_transform();
+                }
+            }
+        }
         if let Some(fill) = &obj.fill {
             if self.set_paint(fill) {
                 match path {

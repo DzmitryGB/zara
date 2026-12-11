@@ -5,6 +5,7 @@
 //! the pipeline and the benchmark harness before a real backend is wired in.
 
 use std::collections::{HashMap, VecDeque};
+use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -36,6 +37,50 @@ impl Rect {
     }
 }
 
+/// A raster image to draw: PNG bytes plus the decoded pixels, which are made the first time a
+/// renderer needs them and kept for every later tile.
+pub struct RenderImage {
+    pub width: u32,
+    pub height: u32,
+    /// The encoded PNG, for writers (PDF) that embed it as it is.
+    pub png: Arc<Vec<u8>>,
+    pixmap: std::sync::OnceLock<Option<Arc<vello_cpu::Pixmap>>>,
+}
+
+impl RenderImage {
+    pub fn new(width: u32, height: u32, png: Arc<Vec<u8>>) -> Self {
+        Self {
+            width,
+            height,
+            png,
+            pixmap: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The decoded pixels (premultiplied), or `None` if the PNG cannot be decoded.
+    pub(crate) fn pixmap(&self) -> Option<&Arc<vello_cpu::Pixmap>> {
+        self.pixmap
+            .get_or_init(|| {
+                vello_cpu::Pixmap::from_png(std::io::Cursor::new(self.png.as_slice()))
+                    .ok()
+                    .map(Arc::new)
+            })
+            .as_ref()
+    }
+}
+
+impl fmt::Debug for RenderImage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "RenderImage({}x{}, {} bytes)",
+            self.width,
+            self.height,
+            self.png.len()
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PathObj {
     pub id: u64,
@@ -51,6 +96,9 @@ pub struct PathObj {
     /// where all of them cover. Objects of one clipped group share the same list, which is
     /// how the renderer knows it can keep the clips open between them.
     pub clips: Option<Arc<Vec<BezPath>>>,
+    /// A picture filling the object's path (a rectangle from the local origin); its pixels are
+    /// stretched to the path's bounding box. Fill and stroke are still drawn as well.
+    pub image: Option<Arc<RenderImage>>,
 }
 
 fn rect_from(b: kurbo::Rect) -> Rect {
@@ -73,6 +121,7 @@ impl PathObj {
             fill: Some(Paint::Solid(color)),
             stroke: None,
             clips: None,
+            image: None,
         }
     }
 
@@ -86,6 +135,7 @@ impl PathObj {
             fill: Some(Paint::Solid(color)),
             stroke: None,
             clips: None,
+            image: None,
         }
     }
 
@@ -107,12 +157,18 @@ impl PathObj {
             fill,
             stroke,
             clips: None,
+            image: None,
         }
     }
 
     /// Restrict the object to the inside of `clips` (world space, outermost first).
     pub fn with_clips(mut self, clips: Option<Arc<Vec<BezPath>>>) -> Self {
         self.clips = clips;
+        self
+    }
+
+    pub fn with_image(mut self, image: Option<Arc<RenderImage>>) -> Self {
+        self.image = image;
         self
     }
 
@@ -925,5 +981,100 @@ mod tests {
         b.id = 2;
         let buf = render_scene(vec![a, b]);
         assert!(near(px(&buf, 130, 5), [0, 0, 255, 255], 2));
+    }
+
+    /// A 2x2 PNG: red and green on top, blue and (half-transparent) white below.
+    fn tiny_png() -> Arc<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, 2, 2);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        w.write_image_data(&[
+            255, 0, 0, 255, 0, 255, 0, 255, //
+            0, 0, 255, 255, 255, 255, 255, 128,
+        ])
+        .unwrap();
+        drop(w);
+        Arc::new(out)
+    }
+
+    fn picture(t: Affine) -> PathObj {
+        let img = Arc::new(RenderImage::new(2, 2, tiny_png()));
+        PathObj::styled(
+            1,
+            t.transform_rect_bbox(crate::kurbo::Rect::new(0.0, 0.0, 100.0, 100.0)),
+            square(100.0),
+            t,
+            None,
+            None,
+        )
+        .with_image(Some(img))
+    }
+
+    #[test]
+    fn an_image_is_stretched_over_its_rectangle() {
+        // 2x2 pixels over 100x100 units: each pixel covers a 50x50 quadrant.
+        let buf = render_scene(vec![picture(Affine::translate((20.0, 10.0)))]);
+        assert!(
+            near(px(&buf, 30, 20), [255, 0, 0, 255], 40),
+            "top left {:?}",
+            px(&buf, 30, 20)
+        );
+        assert!(
+            near(px(&buf, 110, 20), [0, 255, 0, 255], 40),
+            "top right {:?}",
+            px(&buf, 110, 20)
+        );
+        assert!(
+            near(px(&buf, 30, 100), [0, 0, 255, 255], 40),
+            "bottom left {:?}",
+            px(&buf, 30, 100)
+        );
+        // The half-transparent white pixel blends with the white page: still near white.
+        assert!(near(px(&buf, 110, 100), WHITE, 3));
+        assert_eq!(px(&buf, 10, 5), WHITE, "outside the picture is untouched");
+        assert_eq!(px(&buf, 130, 20), WHITE, "right of the picture");
+    }
+
+    #[test]
+    fn an_image_follows_its_transform_and_is_clipped_like_anything_else() {
+        // Scaled 2x and moved: the quadrants are now 100x100 pixels.
+        let t = Affine::translate((10.0, 10.0)) * Affine::scale(2.0);
+        let clip = Arc::new(vec![circle(110.0, 110.0, 90.0)]);
+        let buf = render_scene(vec![picture(t).with_clips(Some(clip))]);
+        // Pixel centres of the picture sit at (60, 60), (160, 60), ...
+        assert!(
+            near(px(&buf, 60, 60), [255, 0, 0, 255], 12),
+            "{:?}",
+            px(&buf, 60, 60)
+        );
+        assert!(
+            near(px(&buf, 160, 60), [0, 255, 0, 255], 12),
+            "{:?}",
+            px(&buf, 160, 60)
+        );
+        assert_eq!(
+            px(&buf, 14, 14),
+            WHITE,
+            "the picture's corner is outside the circular clip"
+        );
+    }
+
+    #[test]
+    fn a_broken_image_draws_nothing_instead_of_failing() {
+        let img = Arc::new(RenderImage::new(2, 2, Arc::new(b"not a png".to_vec())));
+        let t = Affine::IDENTITY;
+        let obj = PathObj::styled(
+            1,
+            crate::kurbo::Rect::new(0.0, 0.0, 100.0, 100.0),
+            square(100.0),
+            t,
+            None,
+            None,
+        )
+        .with_image(Some(img));
+        let buf = render_scene(vec![obj]);
+        assert_eq!(px(&buf, 50, 50), WHITE);
     }
 }
