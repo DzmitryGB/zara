@@ -126,8 +126,8 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0â
 
 ### M5 â€” Text (4 weeks)
 
-- [ ] Point text and area text laid out with parley, with font selection via fontique
-- [ ] On-canvas text editing: caret, selection, basic styling
+- [x] Point text and area text laid out with parley, with font selection via fontique
+- [x] On-canvas text editing: caret, selection, basic styling
 - [ ] Convert text to outlines
 - [ ] Text in SVG and PDF export
 

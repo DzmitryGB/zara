@@ -13,6 +13,7 @@ serde_json = "1.0.157"
 zara-doc = { version = "0.0.0", path = "../zara-doc" }
 zara-interop = { version = "0.0.0", path = "../zara-interop" }
 zara-render = { version = "0.0.0", path = "../zara-render" }
+zara-text = { version = "0.0.0", path = "../zara-text" }
 
 [build-dependencies]
 cxx-qt-build = "0.10.0"

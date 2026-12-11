@@ -14,7 +14,7 @@ ApplicationWindow {
            + (backend.modified ? " *" : "") + " — Zara"
     color: "#e0e0e0"
 
-    // The active tool: -1 select, 0 rectangle, 1 ellipse, 2 line, 3 hand, 4 zoom.
+    // The active tool: -1 select, 0 rectangle, 1 ellipse, 2 line, 3 hand, 4 zoom, 5 pen, 6 node, 7 text.
     property int activeTool: -1
     // Delete removes the selected objects, except while the node tool has an anchor selected
     // (it removes that) or the pen has a path half drawn (Backspace removes its last anchor).
@@ -23,6 +23,42 @@ ApplicationWindow {
     onActiveToolChanged: {
         if (activeTool !== 5 && backend.penSvg !== "") backend.penFinish()
         if (activeTool !== 6) backend.nodeExit()
+        if (activeTool !== 7) backend.textExit()
+    }
+    // Keys for the text being edited, from the key handler on the canvas. See Backend::text_key.
+    function textKey(e) {
+        var ctrl = (e.modifiers & Qt.ControlModifier) !== 0
+        var flags = (e.modifiers & Qt.ShiftModifier) ? 1 : 0
+        var k = -1
+        switch (e.key) {
+        case Qt.Key_Backspace: k = 1; break
+        case Qt.Key_Delete: k = 2; break
+        case Qt.Key_Left: k = ctrl ? 5 : 3; break
+        case Qt.Key_Right: k = ctrl ? 6 : 4; break
+        case Qt.Key_Up: k = 7; break
+        case Qt.Key_Down: k = 8; break
+        case Qt.Key_Home: k = ctrl ? 11 : 9; break
+        case Qt.Key_End: k = ctrl ? 12 : 10; break
+        case Qt.Key_Return: case Qt.Key_Enter: k = 13; break
+        case Qt.Key_Escape: k = 15; break
+        }
+        e.accepted = true
+        if (ctrl && e.key === Qt.Key_A) { backend.textKey(14, "", 0); return }
+        if (ctrl && (e.key === Qt.Key_C || e.key === Qt.Key_X)) {
+            var sel = backend.textSelectedText()
+            if (sel !== "") {
+                clipboard.setPlainText(sel)
+                if (e.key === Qt.Key_X) backend.textKey(1, "", 0)
+            }
+            return
+        }
+        if (ctrl && e.key === Qt.Key_V) {
+            var t = clipboard.plainText()
+            if (t !== "") backend.textKey(0, t, 0)
+            return
+        }
+        if (k >= 0) { backend.textKey(k, "", flags); return }
+        if (!ctrl && e.text.length > 0) backend.textKey(0, e.text, 0)
     }
     // Space held: the hand tool, whatever tool is active.
     property bool spaceDown: false
@@ -471,6 +507,11 @@ ApplicationWindow {
         id: panel
         backend: backend
         pathStatus: root.pathOpStatus
+        textActive: root.activeTool === 7 || backend.textEditing
+        onTextStyle: (json) => {
+            backend.textSetStyle(json)
+            if (backend.textEditing) tool.forceActiveFocus()    // keep typing into the text
+        }
         onPathOp: (op) => root.pathOp(op)
         onPathCommand: (name) => root.pathCmd(name)
         anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
@@ -563,10 +604,26 @@ ApplicationWindow {
             hoverEnabled: true
             focus: true
             readonly property int toolNow: root.spaceDown ? 3 : root.activeTool
-            Keys.onPressed: (e) => { if (e.key === Qt.Key_Space && !e.isAutoRepeat) { root.spaceDown = true; e.accepted = true } }
+            // While text is being edited every key is for the text, so single-letter tool
+            // shortcuts must not fire; Ctrl combinations stay shortcuts except the ones a text
+            // field owns (select all, clipboard, word and text-wide movement).
+            Keys.onShortcutOverride: (e) => {
+                if (!backend.textEditing) return
+                if ((e.modifiers & (Qt.ControlModifier | Qt.MetaModifier)) === 0) { e.accepted = true; return }
+                switch (e.key) {
+                case Qt.Key_A: case Qt.Key_C: case Qt.Key_X: case Qt.Key_V:
+                case Qt.Key_Left: case Qt.Key_Right: case Qt.Key_Home: case Qt.Key_End:
+                    e.accepted = true
+                }
+            }
+            Keys.onPressed: (e) => {
+                if (backend.textEditing) { root.textKey(e); return }
+                if (e.key === Qt.Key_Space && !e.isAutoRepeat) { root.spaceDown = true; e.accepted = true }
+            }
             Keys.onReleased: (e) => { if (e.key === Qt.Key_Space && !e.isAutoRepeat) { root.spaceDown = false; e.accepted = true } }
             cursorShape: {
                 if (toolNow === 3) return mode === 4 ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                if (toolNow === 7) return Qt.IBeamCursor
                 if (toolNow >= 0) return Qt.CrossCursor
                 if (mode === 1 && dragging) return Qt.ClosedHandCursor
                 var h = mode === 2 ? handle : hoverHandle
@@ -634,6 +691,10 @@ ApplicationWindow {
                 forceActiveFocus()
                 if (toolNow === 3) { mode = 4; return }     // hand: drag pans
                 if (toolNow === 4) { mode = 5; return }     // zoom: click zooms, drag zooms to a box
+                if (toolNow === 7) {                        // text: click into text, or start new text
+                    mode = 7 + backend.textPress(canvas.worldX(m.x), canvas.worldY(m.y), worldTol(), flagsOf(m.modifiers))
+                    return
+                }
                 if (toolNow === 6) {                        // node tool: pick a path, grab a node or handle
                     mode = 7
                     backend.nodePress(canvas.worldX(m.x), canvas.worldY(m.y), worldTol(), flagsOf(m.modifiers))
@@ -667,6 +728,12 @@ ApplicationWindow {
                     return
                 }
                 if (mode < 0) return
+                if (mode === 8 || mode === 9) {     // text: select by dragging, or size an area
+                    if (!dragging && Math.hypot(m.x - startX, m.y - startY) < 3) return   // still a click
+                    dragging = true
+                    backend.textDrag(canvas.worldX(m.x), canvas.worldY(m.y))
+                    return
+                }
                 if (mode === 6) {
                     if (!dragging && Math.hypot(m.x - startX, m.y - startY) < 3) return   // still a click
                     dragging = true
@@ -717,7 +784,9 @@ ApplicationWindow {
                 applyOverlay()
             }
             onReleased: (m) => {
-                if (mode === 6) {
+                if (mode === 9) {
+                    backend.textEnd(canvas.worldX(m.x), canvas.worldY(m.y), dragging)
+                } else if (mode === 6) {
                     backend.penRelease()
                 } else if (mode === 7) {
                     backend.nodeRelease()
@@ -778,6 +847,14 @@ ApplicationWindow {
                 dragging = false
             }
             onCanceled: abortGesture()
+            // Double-clicking text with the select tool (or the text tool) edits it.
+            onDoubleClicked: (m) => {
+                if (root.activeTool !== -1 && root.activeTool !== 7) return
+                var wasText = root.activeTool === 7
+                root.activeTool = 7
+                if (!backend.textBeginAt(canvas.worldX(m.x), canvas.worldY(m.y), worldTol()) && !wasText)
+                    root.activeTool = -1
+            }
         }
 
         Connections {
@@ -949,6 +1026,62 @@ ApplicationWindow {
             }
         }
 
+        // The box being dragged for new area text.
+        Item {
+            id: textPreview
+            anchors.fill: parent
+            visible: tool.mode === 9 && tool.dragging
+            readonly property real s: canvas.scale
+            Rectangle {
+                x: backend.pvX0 * textPreview.s - canvas.panX / canvas.dpr
+                y: backend.pvY0 * textPreview.s - canvas.panY / canvas.dpr
+                width: (backend.pvX1 - backend.pvX0) * textPreview.s
+                height: (backend.pvY1 - backend.pvY0) * textPreview.s
+                color: "#202979ff"
+                border.color: "#2979ff"
+                border.width: 1
+            }
+        }
+
+        // Text being edited: its frame, the selected characters and a blinking caret.
+        Item {
+            id: textOv
+            anchors.fill: parent
+            visible: backend.textEditing
+            readonly property real s: canvas.scale
+            readonly property real ox: canvas.panX / canvas.dpr
+            readonly property real oy: canvas.panY / canvas.dpr
+            property bool caretOn: true
+            Timer {
+                interval: 530; repeat: true; running: backend.textEditing
+                onTriggered: textOv.caretOn = !textOv.caretOn
+            }
+            Connections {
+                target: backend
+                function onTextCaretChanged() { textOv.caretOn = true }
+            }
+            Shape {
+                transform: [Scale { xScale: textOv.s; yScale: textOv.s }, Translate { x: -textOv.ox; y: -textOv.oy }]
+                ShapePath {
+                    strokeColor: "#802979ff"
+                    strokeWidth: 1 / textOv.s
+                    fillColor: "transparent"
+                    PathSvg { path: backend.textFrame }
+                }
+                ShapePath {
+                    strokeColor: "transparent"
+                    fillColor: "#552979ff"
+                    PathSvg { path: backend.textSelection }
+                }
+                ShapePath {
+                    strokeColor: "#101010"
+                    strokeWidth: 1.5 / textOv.s
+                    fillColor: "transparent"
+                    PathSvg { path: textOv.caretOn ? backend.textCaret : "" }
+                }
+            }
+        }
+
         // The pen path being drawn: outline with the rubber band, then anchors and handles.
         Item {
             id: pen
@@ -1085,6 +1218,7 @@ ApplicationWindow {
                 { name: "Line", tool: 2, key: "L" },
                 { name: "Pen", tool: 5, key: "P" },
                 { name: "Node", tool: 6, key: "A" },
+                { name: "Text", tool: 7, key: "T" },
                 { name: "Hand", tool: 3, key: "H" },
                 { name: "Zoom", tool: 4, key: "Z" }
             ]
@@ -1110,6 +1244,7 @@ ApplicationWindow {
     Shortcut { sequence: "L"; onActivated: root.activeTool = 2 }
     Shortcut { sequence: "P"; onActivated: root.activeTool = 5 }
     Shortcut { sequence: "A"; onActivated: root.activeTool = 6 }
+    Shortcut { sequence: "T"; onActivated: root.activeTool = 7 }
     Shortcut { sequence: "C"; enabled: root.activeTool === 6 && backend.nodeSelected; onActivated: backend.nodeToggleSmooth() }
     Shortcut { sequences: ["Delete", "Backspace"]; enabled: root.activeTool === 6 && backend.nodeSelected; onActivated: backend.nodeDelete() }
     Shortcut { sequences: ["Return", "Enter"]; enabled: backend.penSvg !== ""; onActivated: backend.penFinish() }
@@ -1844,6 +1979,77 @@ ApplicationWindow {
             }
         }
 
+        // Text: type point text, restyle it, make area text by dragging, edit with the keyboard and
+        // the mouse, then undo everything and check the picture is exactly as it started.
+        function textScript() {
+            if (!idle()) return
+            function X(f) { return canvas.worldX(canvas.width * f) }
+            function Y(f) { return canvas.worldY(canvas.height * f) }
+            var tol = 4 / canvas.scale
+            function log(what) {
+                console.log("textcheck " + what + ": objects=" + backend.objectCount + " selected=" + backend.selectionCount
+                            + " editing=" + backend.textEditing + " canUndo=" + backend.canUndo)
+            }
+            if (stage === 0) {
+                stage = 1
+                save("before", null, true)
+            } else if (stage === 1) {
+                var n0 = backend.objectCount
+                root.activeTool = 7
+                var r = backend.textPress(X(0.1), Y(0.3), tol, 0)
+                backend.textEnd(X(0.1), Y(0.3), false)
+                log("clicked (mode " + r + ", nothing typed yet, expect objects unchanged " + n0 + ")")
+                backend.textKey(0, "Hello, ", 0)
+                backend.textKey(0, "Zara", 0)
+                backend.textKey(13, "", 0)
+                backend.textKey(0, "office fi ffi AV To", 0)
+                log("typed point text (expect +1)")
+                backend.textKey(14, "", 0)
+                console.log("textcheck selected text: " + JSON.stringify(backend.textSelectedText()) + " selection svg " + (backend.textSelection !== "" ? "drawn" : "MISSING"))
+                backend.textKey(12, "", 0)
+                backend.textSetStyle(JSON.stringify({ size: 44, weight: 700, align: "center" }))
+                console.log("textcheck style: " + backend.textStyle)
+                stage = 2
+            } else if (stage === 2) {
+                stage = 3
+                save("typed", function() {
+                    backend.textExit()
+                    var r2 = backend.textPress(X(0.55), Y(0.2), tol, 0)
+                    backend.textDrag(X(0.9), Y(0.45))
+                    backend.textEnd(X(0.9), Y(0.45), true)
+                    backend.textSetStyle(JSON.stringify({ size: 22, weight: 400, align: "start", italic: true }))
+                    backend.textKey(0, "Area text wraps inside the box that was dragged out, however long the sentence runs.", 0)
+                    log("area text (mode " + r2 + ", expect +1 more)")
+                }, false, null)
+            } else if (stage === 3) {
+                stage = 4
+                save("area", function() {
+                    // Click into the first text, select the word "Zara" with Shift+Right, replace it.
+                    backend.textExit()
+                    var hit = backend.textPress(X(0.1) + 40, Y(0.3) + 5, tol, 0)
+                    backend.textEnd(X(0.1) + 40, Y(0.3) + 5, false)
+                    backend.textKey(11, "", 0)                       // text start
+                    for (var i = 0; i < 7; i++) backend.textKey(4, "", 0)
+                    for (var j = 0; j < 4; j++) backend.textKey(4, "", 1)
+                    console.log("textcheck selecting: " + JSON.stringify(backend.textSelectedText()) + " (click returned " + hit + ")")
+                    backend.textKey(0, "World", 0)
+                    log("replaced")
+                })
+            } else if (stage === 4) {
+                stage = 5
+                save("edited", function() {
+                    root.activeTool = -1
+                    // Four steps: point text (creation and typing), its restyle, the area text, the replace.
+                    for (var n = 0; n < 4; n++) backend.undo()
+                    console.log("textcheck undid " + n + " steps, modified=" + backend.modified)
+                    log("after undo")
+                })
+            } else if (stage === 5) {
+                stage = 6
+                save("undone", null)
+            }
+        }
+
         // Layers: add, draw on the new one, hide and show the demo layer, reorder, rename,
         // then undo all six edits and check the picture is exactly as it started.
         function layersScript() {
@@ -2085,6 +2291,7 @@ ApplicationWindow {
             if (kind === "layers") { layersScript(); return }
             if (kind === "pen") { penScript(); return }
             if (kind === "node") { nodeScript(); return }
+            if (kind === "text") { textScript(); return }
             if (kind === "bool") { boolScript(); return }
             if (kind === "paths") { pathsScript(); return }
             if (kind === "svg") { svgScript(); return }

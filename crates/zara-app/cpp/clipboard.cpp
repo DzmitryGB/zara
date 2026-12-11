@@ -34,6 +34,10 @@ QString Clipboard::text(const QString &mime) const {
     return QString::fromUtf8(bytes);
 }
 
+void Clipboard::setPlainText(const QString &text) {
+    QGuiApplication::clipboard()->setText(text);
+}
+
 QString Clipboard::plainText() const {
     const QMimeData *d = QGuiApplication::clipboard()->mimeData();
     if (!d || !d->hasText()) return QString();

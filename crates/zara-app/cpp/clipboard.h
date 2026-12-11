@@ -17,6 +17,7 @@ public:
     // The data of a format as UTF-8 text, or "" if the clipboard has no such format.
     Q_INVOKABLE QString text(const QString &mime) const;
     Q_INVOKABLE QString plainText() const;
+    Q_INVOKABLE void setPlainText(const QString &text);
     Q_INVOKABLE bool hasImage() const;
     // The formats on offer, one per line (for diagnostics).
     Q_INVOKABLE QString formats() const;

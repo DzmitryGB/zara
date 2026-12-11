@@ -192,6 +192,15 @@ impl TextSession {
         Ok(out)
     }
 
+    /// The selected characters, for copying.
+    pub fn selected_text(&self, ed: &Editor) -> String {
+        let Some((text, ..)) = self.parts(ed) else {
+            return String::new();
+        };
+        let (a, b) = self.sel.range();
+        text.get(a..b).unwrap_or("").to_string()
+    }
+
     /// The text's style (of the object, or of the text about to be created).
     pub fn style(&self, ed: &Editor) -> TextStyle {
         self.parts(ed)

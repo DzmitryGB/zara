@@ -14,6 +14,7 @@ use zara_doc::handles::{self, DragOpts, Handle};
 use zara_doc::kurbo::{Affine, Point, Rect as KRect};
 use zara_doc::nodes::{NodeHit, NodePath, NodeRef, Side};
 use zara_doc::snap::{self, SnapConfig, Snapped};
+use zara_doc::textsession::TextSession;
 use zara_doc::tools::{self, ShapeOpts, ShapeTool};
 use zara_doc::{
     build_scene, scene_object, Command, DocError, Editor, Kind, Node, ObjId, Paint, PressAction,
@@ -23,6 +24,8 @@ use zara_render::{
     Cancelled, Generation, Renderer, Scene, TileBuf, TileCache, TileKey, TilePool, TileRequest,
     Token, VelloCpuRenderer, TILE_SIZE,
 };
+use zara_text::edit::Key as TextKey;
+use zara_text::{Align, TextStyle};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -88,6 +91,15 @@ pub mod qobject {
         /// Its anchors for drawing markers: `[[x, y, inX, inY, outX, outY], ...]` (absolute).
         #[qproperty(QString, pen_anchors, cxx_name = "penAnchors")]
         #[qproperty(bool, pen_closable, cxx_name = "penClosable")]
+        /// Text being edited: whether a session is open, and its frame, selection and caret
+        /// as SVG path data in world space.
+        #[qproperty(bool, text_editing, cxx_name = "textEditing")]
+        #[qproperty(QString, text_frame, cxx_name = "textFrame")]
+        #[qproperty(QString, text_selection, cxx_name = "textSelection")]
+        #[qproperty(QString, text_caret, cxx_name = "textCaret")]
+        /// The style of the text being edited, else of the selected text, else of new text:
+        /// `{family, size, weight, italic, align, lineHeight, letterSpacing}`.
+        #[qproperty(QString, text_style, cxx_name = "textStyle")]
         #[qproperty(QString, layers_json, cxx_name = "layersJson")]
         #[qproperty(QString, style_fill, cxx_name = "styleFill")]
         #[qproperty(bool, style_fill_on, cxx_name = "styleFillOn")]
@@ -349,6 +361,58 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "nodeExit"]
         fn node_exit(self: Pin<&mut Backend>);
+
+        /// Text tool, mouse down. Returns 1 when it landed on text (now being edited, caret
+        /// placed) and 2 when it starts new text (finished by `textEnd`).
+        #[qinvokable]
+        #[cxx_name = "textPress"]
+        fn text_press(self: Pin<&mut Backend>, x: f64, y: f64, tol: f64, flags: i32) -> i32;
+
+        /// Text tool, mouse moved with the button down: extends the selection, or sizes the
+        /// box of new area text.
+        #[qinvokable]
+        #[cxx_name = "textDrag"]
+        fn text_drag(self: Pin<&mut Backend>, x: f64, y: f64);
+
+        /// Text tool, mouse up after `textPress` returned 2. A drag makes area text of that
+        /// width, a click point text at the click.
+        #[qinvokable]
+        #[cxx_name = "textEnd"]
+        fn text_end(self: Pin<&mut Backend>, x: f64, y: f64, dragged: bool);
+
+        /// Start editing the text object at a point (a double click). False if none is there.
+        #[qinvokable]
+        #[cxx_name = "textBeginAt"]
+        fn text_begin_at(self: Pin<&mut Backend>, x: f64, y: f64, tol: f64) -> bool;
+
+        /// A key for the text being edited. `kind`: 0 insert `text`, 1 backspace, 2 delete,
+        /// 3 left, 4 right, 5 word left, 6 word right, 7 up, 8 down, 9 line start, 10 line
+        /// end, 11 text start, 12 text end, 13 enter, 14 select all, 15 finish. `flags`: 1 =
+        /// Shift (extend the selection).
+        #[qinvokable]
+        #[cxx_name = "textKey"]
+        fn text_key(self: Pin<&mut Backend>, kind: i32, text: &QString, flags: i32) -> bool;
+
+        /// The selected characters of the text being edited.
+        #[qinvokable]
+        #[cxx_name = "textSelectedText"]
+        fn text_selected_text(self: &Backend) -> QString;
+
+        /// Close the editing session.
+        #[qinvokable]
+        #[cxx_name = "textExit"]
+        fn text_exit(self: Pin<&mut Backend>);
+
+        /// Change the style of the text being edited, else of the selected text, and the
+        /// style new text starts with. `json` holds only the fields to change.
+        #[qinvokable]
+        #[cxx_name = "textSetStyle"]
+        fn text_set_style(self: Pin<&mut Backend>, json: &QString);
+
+        /// Installed font families, as a JSON array of names.
+        #[qinvokable]
+        #[cxx_name = "fontFamilies"]
+        fn font_families(self: &Backend) -> QString;
 
         /// Add an empty layer on top and make it the layer new shapes go on.
         #[qinvokable]
@@ -666,6 +730,17 @@ pub struct BackendRust {
     pen_svg: QString,
     pen_anchors: QString,
     pen_closable: bool,
+    text_editing: bool,
+    text_frame: QString,
+    text_selection: QString,
+    text_caret: QString,
+    text_style: QString,
+    /// The open text editing session, how the mouse went down (1 on text, 2 new text), where,
+    /// and the style new text starts with.
+    text: Option<TextSession>,
+    text_mode: i32,
+    text_press: Point,
+    text_default: TextStyle,
     /// The path being drawn with the pen, and the anchor whose handles a drag is pulling.
     pen: zara_doc::pen::PenPath,
     pen_dragging: Option<usize>,
@@ -734,6 +809,81 @@ pub struct BackendRust {
 }
 
 /// `updateTransform` flags: keep proportions or snap angles / scale about the centre.
+/// The key a number from the QML key handler stands for.
+fn text_key_of(kind: i32, text: &str) -> Option<TextKey> {
+    Some(match kind {
+        0 => TextKey::Insert(text.to_string()),
+        1 => TextKey::Backspace,
+        2 => TextKey::Delete,
+        3 => TextKey::Left,
+        4 => TextKey::Right,
+        5 => TextKey::WordLeft,
+        6 => TextKey::WordRight,
+        7 => TextKey::Up,
+        8 => TextKey::Down,
+        9 => TextKey::Home,
+        10 => TextKey::End,
+        11 => TextKey::TextStart,
+        12 => TextKey::TextEnd,
+        13 => TextKey::Enter,
+        14 => TextKey::SelectAll,
+        _ => return None,
+    })
+}
+
+fn align_name(a: Align) -> &'static str {
+    match a {
+        Align::Start => "start",
+        Align::Center => "center",
+        Align::End => "end",
+        Align::Justify => "justify",
+    }
+}
+
+fn text_style_json(s: &TextStyle) -> String {
+    serde_json::json!({
+        "family": s.family,
+        "size": s.size,
+        "weight": s.weight,
+        "italic": s.italic,
+        "align": align_name(s.align),
+        "lineHeight": s.line_height,
+        "letterSpacing": s.letter_spacing,
+    })
+    .to_string()
+}
+
+/// Apply the fields present in `v` (a JSON object) to `s`; absent or malformed ones are left.
+fn apply_style_change(s: &mut TextStyle, v: &serde_json::Value) {
+    if let Some(f) = v.get("family").and_then(|x| x.as_str()) {
+        s.family = f.to_string();
+    }
+    let num = |k: &str| v.get(k).and_then(|x| x.as_f64()).filter(|x| x.is_finite());
+    if let Some(x) = num("size") {
+        s.size = x.clamp(1.0, 2000.0);
+    }
+    if let Some(x) = num("weight") {
+        s.weight = x.clamp(1.0, 1000.0) as f32;
+    }
+    if let Some(x) = num("lineHeight") {
+        s.line_height = x.clamp(0.5, 5.0);
+    }
+    if let Some(x) = num("letterSpacing") {
+        s.letter_spacing = x.clamp(-100.0, 500.0);
+    }
+    if let Some(b) = v.get("italic").and_then(|x| x.as_bool()) {
+        s.italic = b;
+    }
+    if let Some(a) = v.get("align").and_then(|x| x.as_str()) {
+        s.align = match a {
+            "center" => Align::Center,
+            "end" => Align::End,
+            "justify" => Align::Justify,
+            _ => Align::Start,
+        };
+    }
+}
+
 const FLAG_CONSTRAIN: i32 = 1;
 const FLAG_FROM_CENTER: i32 = 2;
 /// Skip snapping for this update (the user is holding the bypass key).
@@ -825,6 +975,15 @@ impl Default for BackendRust {
             pen_svg: QString::default(),
             pen_anchors: QString::default(),
             pen_closable: false,
+            text_editing: false,
+            text_frame: QString::default(),
+            text_selection: QString::default(),
+            text_caret: QString::default(),
+            text_style: QString::default(),
+            text: None,
+            text_mode: 0,
+            text_press: Point::ZERO,
+            text_default: TextStyle::default(),
             pen: zara_doc::pen::PenPath::new(),
             pen_dragging: None,
             layers_json: QString::default(),
@@ -1301,6 +1460,46 @@ impl BackendRust {
         if let Some(ed) = self.editor.as_mut() {
             ed.seal();
         }
+    }
+
+    /// The style the text panel shows: of the text being edited, else of the first selected
+    /// text, else the one new text starts with.
+    fn current_text_style(&self) -> TextStyle {
+        let Some(ed) = &self.editor else {
+            return self.text_default.clone();
+        };
+        if let Some(s) = &self.text {
+            return s.style(ed);
+        }
+        for id in self.selection.ids() {
+            if let Some(Kind::Text { style, .. }) = ed.doc.node(*id).map(|n| &n.kind) {
+                return style.clone();
+            }
+        }
+        self.text_default.clone()
+    }
+
+    /// Start editing the text object `id`, caret at `at` (or the end), and select it.
+    fn begin_text_edit(&mut self, id: ObjId, at: Option<Point>) -> bool {
+        let Some(ed) = self.editor.as_mut() else {
+            return false;
+        };
+        let Some(mut session) = TextSession::edit(ed, id) else {
+            return false;
+        };
+        if let Some(p) = at {
+            session.place_caret(ed, p, false);
+        }
+        self.text = Some(session);
+        self.selection.set(&[id]);
+        true
+    }
+
+    /// The text object under `p`, if the topmost thing there is text.
+    fn text_at(&self, p: Point, tol: f64) -> Option<ObjId> {
+        let ed = self.editor.as_ref()?;
+        let id = ed.doc.hit_test(p, tol)?;
+        matches!(ed.doc.node(id)?.kind, Kind::Text { .. }).then_some(id)
     }
 
     /// Rebuild the whole render scene from the document.
@@ -1940,6 +2139,226 @@ impl qobject::Backend {
         self.sync();
     }
 
+    /// Bring the text properties up to date: end a session whose object is gone (an undo took
+    /// it away), and publish the frame, selection, caret and style.
+    fn text_refresh(mut self: Pin<&mut Self>) {
+        let (editing, frame, selection, caret, style) = {
+            let this = self.as_mut().rust_mut().get_mut();
+            let alive = match (this.text.as_mut(), this.editor.as_ref()) {
+                (Some(s), Some(ed)) => s.refresh(ed),
+                _ => false,
+            };
+            if !alive {
+                this.text = None;
+            }
+            let overlay = match (&this.text, &this.editor) {
+                (Some(s), Some(ed)) => s.overlay(ed),
+                _ => Default::default(),
+            };
+            let style = text_style_json(&this.current_text_style());
+            (
+                this.text.is_some(),
+                overlay.frame,
+                overlay.selection,
+                overlay.caret,
+                style,
+            )
+        };
+        if self.text_editing != editing {
+            self.as_mut().set_text_editing(editing);
+        }
+        for (current, new, set) in [
+            (
+                self.text_frame.to_string(),
+                &frame,
+                Self::set_text_frame as fn(Pin<&mut Self>, QString),
+            ),
+            (
+                self.text_selection.to_string(),
+                &selection,
+                Self::set_text_selection,
+            ),
+            (self.text_caret.to_string(), &caret, Self::set_text_caret),
+            (self.text_style.to_string(), &style, Self::set_text_style),
+        ] {
+            if &current != new {
+                set(self.as_mut(), QString::from(new.as_str()));
+            }
+        }
+    }
+
+    pub fn text_press(mut self: Pin<&mut Self>, x: f64, y: f64, tol: f64, flags: i32) -> i32 {
+        let mode = {
+            let this = self.as_mut().rust_mut().get_mut();
+            let p = Point::new(x, y);
+            this.text_press = p;
+            let extend = flags & FLAG_CONSTRAIN != 0;
+            let hit = this.text_at(p, tol);
+            let editing_it = hit.is_some() && hit == this.text.as_ref().and_then(|s| s.object());
+            if editing_it {
+                if let (Some(s), Some(ed)) = (this.text.as_mut(), this.editor.as_mut()) {
+                    s.place_caret(ed, p, extend);
+                }
+                1
+            } else if let Some(id) = hit {
+                if this.begin_text_edit(id, Some(p)) {
+                    1
+                } else {
+                    2
+                }
+            } else {
+                this.text = None;
+                2
+            }
+        };
+        self.as_mut().rust_mut().get_mut().text_mode = mode;
+        self.sync();
+        mode
+    }
+
+    pub fn text_drag(mut self: Pin<&mut Self>, x: f64, y: f64) {
+        let (mode, press) = {
+            let this = self.as_ref();
+            (this.text_mode, this.text_press)
+        };
+        if mode == 1 {
+            let this = self.as_mut().rust_mut().get_mut();
+            if let (Some(s), Some(ed)) = (this.text.as_mut(), this.editor.as_mut()) {
+                s.place_caret(ed, Point::new(x, y), true);
+            }
+        } else if mode == 2 {
+            self.as_mut().set_pv_x0(press.x.min(x));
+            self.as_mut().set_pv_y0(press.y.min(y));
+            self.as_mut().set_pv_x1(press.x.max(x));
+            self.as_mut().set_pv_y1(press.y.max(y));
+        }
+        self.sync();
+    }
+
+    pub fn text_end(mut self: Pin<&mut Self>, x: f64, y: f64, dragged: bool) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            if this.text_mode == 2 {
+                let a = this.text_press;
+                let style = this.text_default.clone();
+                let width = (x - a.x).abs();
+                let (at, wrap) = if dragged && width >= 8.0 {
+                    (Point::new(a.x.min(x), a.y.min(y)), Some(width))
+                } else {
+                    // A click: the baseline of the first line sits at the click.
+                    let ascent = zara_text::layout("", &style, None)
+                        .line_infos()
+                        .first()
+                        .map_or(0.0, |l| l.baseline);
+                    (Point::new(a.x, a.y - ascent), None)
+                };
+                if let Some(ed) = this.editor.as_mut() {
+                    this.text = Some(TextSession::start_new(ed, at, wrap, style));
+                }
+            }
+            this.text_mode = 0;
+        }
+        self.sync();
+    }
+
+    pub fn text_begin_at(mut self: Pin<&mut Self>, x: f64, y: f64, tol: f64) -> bool {
+        let ok = {
+            let this = self.as_mut().rust_mut().get_mut();
+            let p = Point::new(x, y);
+            match this.text_at(p, tol) {
+                Some(id) => this.begin_text_edit(id, Some(p)),
+                None => false,
+            }
+        };
+        self.sync();
+        ok
+    }
+
+    pub fn text_key(mut self: Pin<&mut Self>, kind: i32, text: &QString, flags: i32) -> bool {
+        if kind == 15 {
+            self.text_exit();
+            return true;
+        }
+        let Some(key) = text_key_of(kind, &text.to_string()) else {
+            return false;
+        };
+        let handled = {
+            let this = self.as_mut().rust_mut().get_mut();
+            let layer = this.target_layer();
+            let result = match (this.text.as_mut(), this.editor.as_mut(), layer) {
+                (Some(s), Some(ed), Some(layer)) => {
+                    Some(s.key(ed, layer, key, flags & FLAG_CONSTRAIN != 0))
+                }
+                _ => None,
+            };
+            match result {
+                Some(Ok(r)) => {
+                    if let Some(id) = r.created {
+                        this.selection.set(&[id]);
+                        if !this.append_to_scene(id) {
+                            this.rebuild_scene();
+                        }
+                        if let Some(d) = r.dirty {
+                            this.invalidate(d.inflate(4.0, 4.0));
+                        }
+                        this.request_tiles();
+                    } else if r.changed {
+                        this.after_edit(r.dirty.map(|d| d.inflate(4.0, 4.0)));
+                    }
+                    true
+                }
+                _ => false,
+            }
+        };
+        self.sync();
+        handled
+    }
+
+    pub fn text_selected_text(&self) -> QString {
+        let s = match (&self.text, &self.editor) {
+            (Some(s), Some(ed)) => s.selected_text(ed),
+            _ => String::new(),
+        };
+        QString::from(s.as_str())
+    }
+
+    pub fn text_exit(mut self: Pin<&mut Self>) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            this.text = None;
+            this.text_mode = 0;
+            this.seal_history();
+        }
+        self.sync();
+    }
+
+    pub fn text_set_style(mut self: Pin<&mut Self>, json: &QString) {
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&json.to_string()) else {
+                return;
+            };
+            let change = |s: &mut TextStyle| apply_style_change(s, &v);
+            change(&mut this.text_default);
+            let dirty = if let (Some(sess), Some(ed)) = (this.text.as_mut(), this.editor.as_mut()) {
+                sess.set_style(ed, change).ok().flatten()
+            } else if let Some(ed) = this.editor.as_mut() {
+                ed.restyle_text(this.selection.ids(), change).ok().flatten()
+            } else {
+                None
+            };
+            if dirty.is_some() {
+                this.after_edit(dirty.map(|d| d.inflate(4.0, 4.0)));
+            }
+        }
+        self.sync();
+    }
+
+    pub fn font_families(&self) -> QString {
+        let names = zara_text::font_families();
+        QString::from(serde_json::to_string(&names).unwrap_or_default().as_str())
+    }
+
     pub fn add_layer(mut self: Pin<&mut Self>) {
         {
             let this = self.as_mut().rust_mut().get_mut();
@@ -2451,6 +2870,7 @@ impl qobject::Backend {
 
     /// Push the backend state into the QML-visible properties.
     fn sync(mut self: Pin<&mut Self>) {
+        self.as_mut().text_refresh();
         let snap = self.snapshot();
         self.as_mut().set_object_count(snap.objects);
         self.as_mut().set_selection_count(snap.selected);

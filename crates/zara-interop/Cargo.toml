@@ -16,3 +16,4 @@ zune-jpeg = "0.5.15"
 
 [dev-dependencies]
 resvg = "0.51.0"
+zara-text = { path = "../zara-text" }

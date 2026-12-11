@@ -11,6 +11,14 @@ Rectangle {
     // Path operations are run by the window (they share actions with the menu).
     signal pathOp(int op)
     signal pathCommand(string name)
+    // Change some fields of the text style; the argument is a JSON object of just those.
+    signal textStyle(string json)
+    // Show the text section (the text tool is active or text is being edited).
+    property bool textActive: false
+    property var fonts: []
+    readonly property var ts: backend.textStyle === "" ? ({}) : JSON.parse(backend.textStyle)
+    // The installed fonts are listed the first time the text section is needed.
+    onTextActiveChanged: if (textActive && fonts.length === 0) fonts = JSON.parse(backend.fontFamilies())
     property string pathStatus: ""
 
     width: expanded ? 248 : 26
@@ -126,6 +134,85 @@ Rectangle {
                         valueFromText: (t) => Math.round(parseFloat(t) * 10)
                         onValueModified: panel.backend.setStrokeWidth(value / 10)
                     }
+                }
+            }
+
+            Section {
+                id: textSection
+                title: "Text"
+                width: column.width
+                visible: panel.textActive
+                height: visible ? implicitHeight : 0
+
+                ComboBox {
+                    id: familyBox
+                    width: parent.width
+                    focusPolicy: Qt.NoFocus
+                    model: ["Default sans-serif"].concat(panel.fonts)
+                    displayText: panel.ts.family === undefined || panel.ts.family === "" ? "Default sans-serif" : panel.ts.family
+                    onActivated: (i) => panel.textStyle(JSON.stringify({ family: i === 0 ? "" : panel.fonts[i - 1] }))
+                }
+                Row {
+                    spacing: 8
+                    Label { text: "Size"; anchors.verticalCenter: parent.verticalCenter }
+                    SpinBox {
+                        from: 1; to: 1000; stepSize: 1
+                        editable: true
+                        focusPolicy: Qt.ClickFocus
+                        value: Math.round(panel.ts.size === undefined ? 24 : panel.ts.size)
+                        onValueModified: panel.textStyle(JSON.stringify({ size: value }))
+                    }
+                }
+                Row {
+                    spacing: 6
+                    Button {
+                        text: "B"; font.bold: true; checkable: true; focusPolicy: Qt.NoFocus; width: 34
+                        checked: panel.ts.weight !== undefined && panel.ts.weight >= 600
+                        onClicked: panel.textStyle(JSON.stringify({ weight: checked ? 700 : 400 }))
+                        ToolTip.visible: hovered; ToolTip.text: "Bold"
+                    }
+                    Button {
+                        text: "I"; font.italic: true; checkable: true; focusPolicy: Qt.NoFocus; width: 34
+                        checked: panel.ts.italic === true
+                        onClicked: panel.textStyle(JSON.stringify({ italic: checked }))
+                        ToolTip.visible: hovered; ToolTip.text: "Italic"
+                    }
+                    Item { width: 8; height: 1 }
+                    Repeater {
+                        model: [
+                            { a: "start", t: "⯇", tip: "Align left" },
+                            { a: "center", t: "≡", tip: "Centre" },
+                            { a: "end", t: "⯈", tip: "Align right" },
+                            { a: "justify", t: "☰", tip: "Justify" }
+                        ]
+                        delegate: Button {
+                            required property var modelData
+                            text: modelData.t; width: 34; focusPolicy: Qt.NoFocus
+                            checkable: true
+                            checked: panel.ts.align === modelData.a
+                            onClicked: panel.textStyle(JSON.stringify({ align: modelData.a }))
+                            ToolTip.visible: hovered; ToolTip.text: modelData.tip
+                        }
+                    }
+                }
+                Row {
+                    spacing: 8
+                    Label { text: "Line height"; anchors.verticalCenter: parent.verticalCenter }
+                    SpinBox {
+                        from: 50; to: 500; stepSize: 5
+                        editable: true
+                        focusPolicy: Qt.ClickFocus
+                        value: Math.round((panel.ts.lineHeight === undefined ? 1.2 : panel.ts.lineHeight) * 100)
+                        textFromValue: (v) => v + "%"
+                        valueFromText: (t) => parseInt(t)
+                        onValueModified: panel.textStyle(JSON.stringify({ lineHeight: value / 100 }))
+                    }
+                }
+                Label {
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    color: "#808080"
+                    text: "Click to type; drag for a box that wraps. Colour is the fill above."
                 }
             }
 
