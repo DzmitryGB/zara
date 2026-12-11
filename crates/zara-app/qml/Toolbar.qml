@@ -54,18 +54,20 @@ Item {
     function count() { return tools.length }
     function extra() { var e = 0; for (var i = 0; i < tools.length; i++) e += tools[i].space * 10; return e }
 
-    // Resting place, per side; hidden places are the same moved off toward the edge.
+    // Resting place, per side. This follows the canvas at once (when everything comes back the canvas
+    // gets shorter, and the dock's middle moves with it); only the slide below is animated, so the
+    // dock travels straight into its final place instead of drifting there.
     readonly property real restX: side === "left" ? gap : side === "right" ? parent.width - width - gap : (parent.width - width) / 2
     readonly property real restY: side === "top" ? gap : side === "bottom" ? parent.height - height - gap : (parent.height - height) / 2
     readonly property real offX: side === "left" ? -hideShift : side === "right" ? hideShift : 0
     readonly property real offY: side === "top" ? -hideShift : side === "bottom" ? hideShift : 0
-    x: restX + (shown ? 0 : offX)
-    y: restY + (shown ? 0 : offY)
-    opacity: shown ? 1 : 0
-    visible: opacity > 0.01
-    Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-    Behavior on y { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-    Behavior on opacity { NumberAnimation { duration: 140 } }
+    // 1 when shown, 0 when hidden, animated in between.
+    property real amount: shown ? 1 : 0
+    Behavior on amount { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+    x: restX + offX * (1 - amount)
+    y: restY + offY * (1 - amount)
+    opacity: Math.min(1, amount * 1.15)
+    visible: amount > 0.01
 
     Rectangle {
         id: pill

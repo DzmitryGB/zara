@@ -109,9 +109,14 @@ ApplicationWindow {
     property bool spaceDown: false
 
     // View commands.
+    // The zoom Fit last chose (the Fit chip is lit while the zoom is still that).
+    property real fitScale: -1
     function fitAll() {
         var r = backend.contentBounds()
-        if (r.width > 0 || r.height > 0) canvas.zoomToRect(r.x, r.y, r.x + r.width, r.y + r.height, 40)
+        if (r.width > 0 || r.height > 0) {
+            canvas.zoomToRect(r.x, r.y, r.x + r.width, r.y + r.height, 40)
+            root.fitScale = canvas.scale
+        }
     }
     function zoomSelection() {
         if (backend.selectionCount > 0)
@@ -625,7 +630,13 @@ ApplicationWindow {
 
     TileCanvas {
         id: canvas
-        anchors { left: parent.left; top: root.chromeHidden ? parent.top : optbar.bottom; bottom: parent.bottom; right: root.chromeHidden ? parent.right : panel.left }
+        // The canvas takes its final place at once: anchored to where the bar and the panel will rest
+        // (their height and width), not to their animated edges. Following those would resize the canvas
+        // on every frame of the slide, re-rendering tiles each time and making anything floating over
+        // it (the dock, the pill) drift while it slides in.
+        anchors { left: parent.left; top: parent.top; bottom: parent.bottom; right: parent.right
+                  topMargin: root.chromeHidden ? 0 : optbar.height
+                  rightMargin: root.chromeHidden ? 0 : panel.width }
 
         onViewChanged: backend.updateView(width * dpr, height * dpr, panX, panY, zoomIndex, dpr)
 
@@ -1401,6 +1412,9 @@ ApplicationWindow {
             id: pill
             z: 20
             zoom: canvas.scale
+            zoomIndex: canvas.zoomIndex
+            fitActive: root.fitScale > 0 && Math.abs(canvas.scale - root.fitScale) < 1e-9
+            onZoomTo: (index) => canvas.zoomAt(index - canvas.zoomIndex, canvas.width / 2, canvas.height / 2)
             gridAction: actGrid
             snapAction: actObjSnap
             shown: !root.chromeHidden
@@ -1446,7 +1460,10 @@ ApplicationWindow {
         onPathCommand: (name) => root.pathCmd(name)
         linked: ui.keepProportions
         onLinkedChanged: ui.keepProportions = linked
-        anchors { left: parent.left; right: root.chromeHidden ? parent.right : panel.left; top: parent.top
+        // The width follows where the panel will be, not its animated edge, so the bar does not re-lay
+        // itself out on every frame of the slide.
+        anchors { left: parent.left; right: parent.right; top: parent.top
+                  rightMargin: root.chromeHidden ? 0 : panel.width
                   topMargin: root.chromeHidden ? -height : 0 }
         // Like the panel, it slides away and fades while the canvas takes its place at once.
         opacity: root.chromeHidden ? 0 : 1
@@ -2429,6 +2446,23 @@ ApplicationWindow {
                 function() { var g = find(pill, "gridChip"), s = find(pill, "snapChip")
                              console.log("steadycheck pill: zoom readout='" + find(pill, "zoomReadout").text + "' (expect " + Math.round(canvas.scale * 100) + "%) grid=" + actGrid.checked + " snap=" + actObjSnap.checked
                                          + " chips lit " + g.active + "/" + s.active) },
+                function() { var f = find(pill, "fitChip")
+                             console.log("steadycheck before any Fit: fit lit=" + f.active + " (expect false)") },
+                function() { chip("fitChip") },
+                function() { var f = find(pill, "fitChip")
+                             console.log("steadycheck after Fit: fit lit=" + f.active + " zoom=" + canvas.scale.toFixed(3) + " (expect lit)") },
+                function() { tc.mouseMove(canvas, tl * 0.5, th * 0.5); canvas.zoomAt(1, canvas.width / 2, canvas.height / 2) },
+                function() { console.log("steadycheck after one zoom step: fit lit=" + find(pill, "fitChip").active + " (expect not lit)") },
+                function() { var z = find(pill, "zoomReadout"); tc.mouseClick(z, z.width / 2, z.height / 2, Qt.LeftButton, Qt.NoModifier) },
+                function() { var m = pill.zoomMenuPopup; var out = []
+                             for (var i = 0; i < m.count; i++) out.push(m.itemAt(i).text + (m.itemAt(i).checked ? "*" : ""))
+                             console.log("steadycheck zoom menu opened=" + m.opened + " items: " + out.join(" ") + " (the current step is starred)") },
+                function() { var m = pill.zoomMenuPopup, it = null
+                             for (var i = 0; i < m.count; i++) if (m.itemAt(i).objectName === "zoomPreset-4") it = m.itemAt(i)
+                             tc.mouseClick(it, it.width / 2, it.height / 2, Qt.LeftButton, Qt.NoModifier) },
+                function() { console.log("steadycheck chose 50%: zoomIndex=" + canvas.zoomIndex + " (expect -4) readout='" + find(pill, "zoomReadout").text + "' menu closed=" + !pill.zoomMenuPopup.opened + " fit lit=" + find(pill, "fitChip").active) },
+                function() { chip("fitChip") },
+                function() { console.log("steadycheck Fit again: fit lit=" + find(pill, "fitChip").active + " zoom=" + canvas.scale.toFixed(3)) },
                 function() { chip("gridChip"); chip("snapChip") },
                 function() { var g = find(pill, "gridChip"), s = find(pill, "snapChip")
                              console.log("steadycheck clicked Grid and Snap: grid=" + actGrid.checked + " snap=" + actObjSnap.checked + " chips lit " + g.active + "/" + s.active + " objects=" + backend.objectCount + " (Snap starts on, so expect grid on and snap off, 1 object)") },
@@ -2616,6 +2650,7 @@ ApplicationWindow {
         // space, tool keys and drawing still work while hidden, Tab stays a plain key while text is being
         // typed, and the frames during the animation keep their pace.
         property var swaps: []   // frame-swap times, for the pacing check
+        property var dockTrace: []   // the dock's x and y on every frame, for the slide check
         function tabScript() {
             if (!idle()) return
             var tl = canvas.width, th = canvas.height
@@ -2638,6 +2673,14 @@ ApplicationWindow {
                 var t = swaps.slice(stash[1]), d = []
                 for (var i = 1; i < t.length; i++) d.push(t[i] - t[i - 1])
                 d.sort(function(a, b) { return a - b })
+                // Only the frames where the dock can be seen count: while it is hidden its resting place
+                // may change at once (the canvas resizes), and nobody sees that.
+                var started = stash[2]
+                var tr = dockTrace.filter(function(q) { return q[0] >= started && q[3] }), xs = tr.map(function(q) { return q[1] }), ys = tr.map(function(q) { return q[2] })
+                var mono = true
+                for (var k = 1; k < xs.length; k++) if (Math.abs(xs[k] - xs[0]) < Math.abs(xs[k - 1] - xs[0]) - 0.01 && what.indexOf("showing") >= 0 && xs[k] < xs[k - 1]) mono = false
+                console.log("tabcheck " + what + " dock slide, visible frames only: " + tr.length + " frames, x " + Math.round(xs[0]) + " -> " + Math.round(xs[xs.length - 1])
+                            + ", y spread = " + (ys.length ? (Math.max.apply(null, ys) - Math.min.apply(null, ys)).toFixed(2) : "n/a") + " px (expect 0: it only slides sideways)")
                 console.log("tabcheck " + what + ": " + t.length + " frames in " + (Date.now() - stash[2]) + " ms, interval p50="
                             + (d.length ? d[Math.floor(d.length / 2)] : 0) + " p95=" + (d.length ? d[Math.floor(d.length * 0.95)] : 0) + " max=" + (d.length ? d[d.length - 1] : 0) + " ms")
             }
@@ -2653,7 +2696,7 @@ ApplicationWindow {
             }
             var steps = [
                 function() { tc = Qt.createQmlObject('import QtQuick; import QtTest; TestCase { when: false }', root, "tc")
-                             root.frameSwapped.connect(function() { swaps.push(Date.now()) })
+                             root.frameSwapped.connect(function() { swaps.push(Date.now()); dockTrace.push([Date.now(), dock.x, dock.y, dock.visible]) })
                              backend.newDocument(); root.activeTool = 0 },
                 function() { drag(tl * 0.30, th * 0.25, tl * 0.60, th * 0.55); root.activeTool = -1; log("start, one rectangle (expect all on)") },
                 function() { measured("hiding, no screenshot in the window") },
