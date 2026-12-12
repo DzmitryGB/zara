@@ -4,15 +4,15 @@ Dec 1, 2026 · @Dz
 
 ## Goals and scope
 
-Build a small, very responsive 2D vector editor in Rust on Vello: a usable MVP in about 22 weeks full-time, and a polished 0.1 release in about 35 weeks. All estimates assume one experienced developer working full-time; multiply by 3–4× for part-time.
+Build a small, very responsive 2D vector editor in Rust on Vello: a usable MVP (M0–M4), then a polished 0.1 release (M6). The Windows build and PowerPoint paste come after 0.1 (M7).
 
 **Goals**
 
 - Xara-like responsiveness: pan, zoom and drag stay at 60 fps with 10,000 paths on a mid-range x86-64 machine, with no GPU required.
 - Optional GPU acceleration through the same renderer interface, chosen at startup or switched at runtime.
 - Core editing: shapes, Bézier paths, node editing, fills, strokes, gradients, groups, layers, boolean operations, text.
-- Interop: own native format, SVG and PDF import, SVG, PNG and PDF export, and vector paste into PowerPoint on Windows.
-- Linux-first (Debian), with a Windows build for the PowerPoint workflow.
+- Interop: own native format, SVG and PDF import, SVG, PNG and PDF export. Vector paste into PowerPoint on Windows follows after 0.1.
+- Linux-first (Debian). A Windows build for the PowerPoint workflow comes after the 0.1 release.
 
 **Non-goals for v1**
 
@@ -45,7 +45,7 @@ Edits flow down to tiles; nothing flows back up to block the UI thread.
 | SVG import | usvg | Normalises SVG (CSS, `<use>`, units) into a simple tree |
 | PDF export | krilla | Rust PDF writer from the same ecosystem |
 | PDF import | hayro (hayro-interpret) | Rust PDF interpreter from the same author as krilla and vello\_cpu; yields paths, fills and images. Fallback: lopdf plus own content-stream interpreter |
-| Clipboard | arboard; Windows clipboard API for EMF | Cross-platform basics plus vector paste into PowerPoint |
+| Clipboard | arboard; Windows clipboard API for EMF | Cross-platform basics; vector paste into PowerPoint comes after 0.1 |
 | Profiling | tracing + puffin | Frame-time capture in-app and in CI |
 
 The crate choices reflect the ecosystem as of mid-2026. Confirm versions and maturity during M0.
@@ -62,9 +62,9 @@ The crate choices reflect the ecosystem as of mid-2026. Confirm versions and mat
 
 ## Milestones and deliverables
 
-There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0–M4 together make the MVP. Each milestone ends with a tagged build and a benchmark run.
+There are nine milestones, done in order. M0 is a go/no-go gate on Vello's performance: if it fails, change the backend before investing in M1. M0–M4 together make the MVP, and M6 ends with release 0.1. The Windows build and PowerPoint paste (M7) come after that release. Each milestone ends with a tagged build and a benchmark run.
 
-### M0 — Renderer spike (3 weeks)
+### M0 — Renderer spike
 
 - [ ] Bare test window via winit + wgpu (the UI toolkit doesn't affect render speed)
 - [ ] `Renderer` trait with vello\_cpu and Vello GPU backends, switchable at runtime
@@ -73,7 +73,7 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0�
 
 **Accept when:** pan and zoom hold 60 fps at 1080p with 10k paths on the CPU backend on the reference laptop (i5-8250U), and the UI thread never blocks for more than 4 ms. **Gate:** if this fails after tuning, switch the default backend to tiny-skia or Skia before M1.
 
-### M1 — Document core and Qt shell (5 weeks)
+### M1 — Document core and Qt shell
 
 - [x] Scene graph: groups, layers, paths, parametric rectangles and ellipses, transforms
 - [x] Styles: solid fill, linear and radial gradients, stroke width, joins, caps, dashes
@@ -81,12 +81,12 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0�
 - [x] Command-based undo and redo
 - [x] R-tree hit testing and dirty-rectangle queries
 - [x] Native file format v0, versioned, with save and load
-- [ ] Qt 6 Qt Quick shell via cxx-qt: main window, menus, and a canvas item showing CPU-rendered tiles
-- [ ] Build: Cargo with cxx-qt-build against a pinned Qt 6 LTS; CI for Linux and Windows
+- [x] Qt 6 Qt Quick shell via cxx-qt: main window, menus, and a canvas item showing CPU-rendered tiles
+- [ ] Build: Cargo with cxx-qt-build against a pinned Qt 6 LTS; CI for Linux (Windows CI joins in M7)
 
 **Accept when:** a 100k-object file opens in under 1 s, a click hit-test takes under 1 ms, 1,000 undo steps round-trip exactly, and save/load round-trip tests pass. The Qt shell shows the canvas and handles window resizing and DPI changes with no visible stutter.
 
-### M2 — Tools and UI panels (5 weeks)
+### M2 — Tools and UI panels
 
 - [x] Collapsible QML side panels: layers, properties, colour picker; toolbar and menus
 - [x] Selection: click, rubber-band, move, scale and rotate handles
@@ -97,7 +97,7 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0�
 
 **Accept when:** a simple diagram can be drawn and arranged end to end, and dragging 1,000 selected objects holds 60 fps.
 
-### M3 — Path editing (5 weeks)
+### M3 — Path editing
 
 - [x] Pen tool for Bézier paths
 - [x] Node editing: add, delete, smooth/corner conversion, handle dragging
@@ -106,7 +106,7 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0�
 
 **Accept when:** a reference logo can be recreated by hand, and booleans give correct results on a 200-shape test corpus.
 
-### M4 — Interop: MVP complete (4 weeks)
+### M4 — Interop: MVP complete
 
 - [x] SVG export, clean and readable
 - [x] SVG import of a documented subset via usvg
@@ -114,9 +114,9 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0�
 - [x] PDF export through krilla
 - [x] Clipboard: internal copy/paste, plus SVG and PNG out to other apps
 
-**Accept when:** 50 sample SVGs (Inkscape, Figma, icon sets) import without visible differences within the subset, and exports open correctly in Inkscape, Firefox and PowerPoint (Insert → Pictures).
+**Accept when:** 50 sample SVGs (Inkscape, Figma, icon sets) import without visible differences within the subset, and exports open correctly in Inkscape and Firefox (PowerPoint is checked in M7).
 
-### M4b — PDF import (3 weeks)
+### M4b — PDF import
 
 - [x] Page picker for multi-page PDFs, with each page imported as a group
 - [x] Paths, fills, strokes, dashes, clipping and transforms from content streams
@@ -126,7 +126,7 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0�
 
 **Accept when:** 30 sample PDFs (exports from Inkscape, Illustrator, LibreOffice, PowerPoint and a CAD tool) import with matching geometry, and a 20-page vector PDF imports one page in under 2 s on the reference laptop.
 
-### M5 — Text (4 weeks)
+### M5 — Text
 
 - [x] Point text and area text laid out with parley, with font selection via fontique
 - [x] On-canvas text editing: caret, selection, basic styling
@@ -135,15 +135,7 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0�
 
 **Accept when:** Latin text with ligatures and kerning edits smoothly, and it exports either as live text or as outlines.
 
-### M6 — Windows build and PowerPoint paste (3 weeks)
-
-- [ ] Windows build and installer, bundling Qt (windeployqt)
-- [ ] EMF writer for paths, fills and strokes
-- [ ] Clipboard offers EMF, SVG and PNG together
-
-**Accept when:** pasting into PowerPoint 365 gives a vector picture, and Ungroup yields editable shapes.
-
-### M7 — Polish and release 0.1 (3 weeks)
+### M6 — Polish and release 0.1
 
 - [ ] Autosave and crash recovery
 - [ ] Preferences and customisable shortcuts
@@ -153,13 +145,14 @@ There are nine milestones. M0 is a go/no-go gate on Vello's performance, and M0�
 
 **Accept when:** a week of daily use passes without data loss, and every performance budget passes in CI.
 
-## Timeline
+### M7 — Windows build and PowerPoint paste (after 0.1)
 
-The MVP (M0–M4) takes 22 weeks full-time and release 0.1 takes 35. That is about 1,400 hours: roughly 2.7 years at 10 hours a week, or 16 months at 20.
+- [ ] Windows build and installer, bundling Qt (windeployqt), and Windows CI alongside Linux
+- [ ] EMF writer for paths, fills and strokes
+- [ ] Clipboard offers EMF, SVG and PNG together
+- [ ] Check that exported SVG, PNG and PDF open in PowerPoint (Insert → Pictures)
 
-&#91;embedded content: milestone timeline · 9 milestones, 35 full-time weeks\]
-
-Work runs in sequence because it's a solo project. If M0 fails its gate, change the backend before investing in M1.
+**Accept when:** pasting into PowerPoint 365 gives a vector picture, and Ungroup yields editable shapes.
 
 ## Risks and mitigations
 
@@ -171,10 +164,10 @@ The biggest risk is Vello's newer crates still moving. The `Renderer` trait and 
 | GPU driver bugs through wgpu on Linux | Medium | CPU is the default; GPU is opt-in, with automatic fallback on device loss |
 | Curve booleans fail on edge cases | Medium | Flatten, boolean with i\_overlay, then refit curves; evaluate curve-native booleans after 0.1 |
 | SVG import scope creep | Medium | usvg normalises the input; publish a supported subset; import is lossy by design |
-| On-canvas text editing takes longer than estimated | Medium | Latin and basic shaping only in v1; no text on a path; time-boxed at 4 weeks |
-| Vector paste into PowerPoint only works on Windows | Low | M6 Windows build; on Linux, export SVG and use Insert, then Convert to Shape |
-| Solo-project scope creep | High | Hold the non-goals list; the MVP cut-line is M4; new ideas go to a post-0.1 backlog |
-| Qt and cxx-qt add build and packaging complexity | Medium | Pin a Qt 6 LTS release; CI builds Linux and Windows from M1; use the KDE Flatpak runtime |
+| On-canvas text editing turns out bigger than expected | Medium | Latin and basic shaping only in v1; no text on a path; keep the first version small |
+| Vector paste into PowerPoint only works on Windows | Low | M7 Windows build, after 0.1; on Linux, export SVG and use Insert, then Convert to Shape |
+| Scope creep | High | Hold the non-goals list; the MVP cut-line is M4; new ideas go to a post-0.1 backlog |
+| Qt and cxx-qt add build and packaging complexity | Medium | Pin a Qt 6 LTS release; CI builds Linux from M1 and Windows joins in M7; use the KDE Flatpak runtime |
 | PDF content varies widely (shadings, fonts, broken files) | Medium | Import geometry first, text as outlines; log what is skipped; build the test corpus from real-world exports |
 | wgpu and Qt Quick can't easily share GPU textures | Medium | CPU backend is the default; GPU frames render offscreen and are copied in; zero-copy Vulkan interop after 0.1 |
 
@@ -213,4 +206,20 @@ Every planned dependency is permissively licensed (MIT and/or Apache 2.0) except
 
 - [ ] Project licence: MIT/Apache, GPL, or closed source
 - [ ] Native file format: compact binary (postcard) or zipped JSON for easy diffing
-- [ ] Windows in v1 (M6), or after 0.1
+- [x] Windows: after the 0.1 release (M7)
+
+## Credits and contributions
+
+Zara is built by two collaborators working together in Claude Code sessions: **Dzmitry Batrakou** and **Claude** (Sonnet 5.5, by Anthropic). Each of Claude's commits carries a `Co-Authored-By` trailer, so the git history is the exact record of who did what and when.
+
+| | Dzmitry Batrakou | Claude |
+| --- | --- | --- |
+| Role | Project owner and product lead | Implementer and verifier |
+| Direction | The idea, this plan, the goals and non-goals, the choice of Vello and Qt, the reference hardware and the performance budgets; every call on scope and order (the GPU backend skipped for now, Windows and PowerPoint after 0.1) | Proposed designs and trade-offs when asked, and reported the risks and limits found along the way |
+| Interface | The design: the floating tool dock with a placement setting, the combined options bar with the menus in its first row, the dark theme, Tab and F11 to hide the chrome, Alt for touch-select and Shift for additive, the transparency and fill/stroke controls, the corner-radius handle, text anchoring, and many details of look and wording | Built each piece in Qt Quick and Rust, and kept it quick (frame pacing is measured on every change) |
+| Code | Reviewed, ran and steered every step, and decided what to build next | Wrote the implementation since the first commit: the renderer and tile pool, the document core with undo, selection, handles, path and node editing, booleans, text, SVG, PDF and PNG import and export, the clipboard, and the Qt shell |
+| Testing | Hands-on testing on the real machine: the real window, touch input, the GNOME desktop and the title-bar extension; the bug reports that automated checks had missed | Unit and integration tests, scripted UI scenarios driven with synthetic input, benchmarks against the budgets, and pixel comparisons against resvg and poppler |
+
+Neither side stands alone: the code is only as good as the direction and the hands-on testing it got, and the direction only reached a working editor because it was built and checked. What the automated checks cannot judge, such as how an interaction feels, is Dzmitry's call.
+
+Zara also stands on other people's work: the Linebender projects (Vello, kurbo, peniko, parley, fontique), Qt and cxx-qt, usvg and resvg, krilla and hayro, i_overlay, rstar, and the other crates in `Cargo.lock`. Thank you to their authors.
