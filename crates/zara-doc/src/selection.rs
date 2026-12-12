@@ -237,6 +237,78 @@ impl Document {
         Some(self.transform_command(ids, xf))
     }
 
+    /// The box of a node's own content in its own coordinates (before its transform): a shape's
+    /// local bounds, or for a container the union of its children's boxes carried through their
+    /// transforms. Rotating an object about the centre of this box never moves that centre, so
+    /// setting an angle again and again does not make it drift.
+    fn content_box(&self, id: ObjId) -> Option<Rect> {
+        let n = self.node(id)?;
+        if !n.kind.is_container() {
+            return n.kind.local_bounds();
+        }
+        let mut out: Option<Rect> = None;
+        for &c in n.kind.children() {
+            let Some(cn) = self.node(c) else { continue };
+            let Some(b) = self.content_box(c) else {
+                continue;
+            };
+            let b = crate::model::transform_rect(cn.transform, b);
+            out = Some(out.map_or(b, |o| o.union(b)));
+        }
+        out
+    }
+
+    /// How far the one selected object is turned, in degrees, clockwise as it looks on screen,
+    /// in (-180, 180]. `None` unless exactly one object is given: a mixed selection has no single
+    /// angle.
+    pub fn rotation_degrees(&self, ids: &[ObjId]) -> Option<f64> {
+        let [id] = ids else { return None };
+        let world = self.world_transform(*id)?;
+        let c = world.as_coeffs();
+        let mut deg = c[1].atan2(c[0]).to_degrees();
+        if deg <= -180.0 + 1e-9 {
+            deg = 180.0;
+        }
+        // No "-0" and no 1e-15 noise from the maths.
+        Some(if deg.abs() < 1e-9 { 0.0 } else { deg })
+    }
+
+    /// One undoable step that turns the one selected object to `degrees`, about the centre of its
+    /// own content. `None` when it already is at that angle, the number isn't finite, or the
+    /// selection is not exactly one object.
+    pub fn rotate_to_command(&self, ids: &[ObjId], degrees: f64) -> Option<Command> {
+        if !degrees.is_finite() {
+            return None;
+        }
+        let [id] = ids else { return None };
+        let current = self.rotation_degrees(ids)?;
+        // The difference, wrapped so that 350 against 0 turns by -10, not 350 (the shape ends up
+        // the same, but a rotated copy of a symmetric shape would otherwise spin the long way).
+        let mut delta = (degrees - current) % 360.0;
+        if delta > 180.0 {
+            delta -= 360.0;
+        } else if delta <= -180.0 {
+            delta += 360.0;
+        }
+        if delta.abs() < 1e-9 {
+            return None;
+        }
+        let n = self.node(*id)?;
+        let parent_world = n
+            .parent
+            .and_then(|p| self.world_transform(p))
+            .unwrap_or(Affine::IDENTITY);
+        let world = parent_world * n.transform;
+        let centre = world * self.content_box(*id)?.center();
+        let xf = Affine::rotate_about(delta.to_radians(), centre);
+        // Straight to the transform: going through `transform_command` would turn a half-turn of a
+        // rectangle into a "resize", which keeps its look but loses the angle.
+        Some(Command::SetTransform {
+            id: *id,
+            transform: parent_world.inverse() * xf * parent_world * n.transform,
+        })
+    }
+
     /// One undoable step that applies the world-space affine `xf` to each of `ids`
     /// (scale, rotate, skew, move...). Because each transform is relative to its
     /// parent, `xf` is conjugated by the parent's world transform, so a selection

@@ -291,6 +291,19 @@ Rectangle {
                         var w = bar.linked && bar.backend.geomH > 1e-9 ? v * bar.backend.geomW / bar.backend.geomH : bar.backend.geomW
                         bar.backend.applySelectionSize(w, v)
                     }
+                    field.KeyNavigation.tab: aBox.field
+                }
+                NumberBox {
+                    id: aBox
+                    objectName: "sizeAngle"
+                    tip: "Rotation of the selected object in degrees, clockwise. Type an angle to turn it about its centre."
+                    label: "\u2220"
+                    unit: "\u00b0"
+                    minimum: -360
+                    maximum: 360
+                    value: bar.backend.geomAngle
+                    active: sizeRow.has && bar.backend.angleOk
+                    onCommitted: (v) => bar.backend.applySelectionAngle(v)
                     field.KeyNavigation.tab: wBox.field
                 }
             }

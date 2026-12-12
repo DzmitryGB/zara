@@ -71,6 +71,9 @@ pub mod qobject {
         // The size of what the selection draws, without strokes: what the width and height boxes show.
         #[qproperty(f64, geom_w, cxx_name = "geomW")]
         #[qproperty(f64, geom_h, cxx_name = "geomH")]
+        // The one selected object's angle in degrees, and whether there is exactly one.
+        #[qproperty(f64, geom_angle, cxx_name = "geomAngle")]
+        #[qproperty(bool, angle_ok, cxx_name = "angleOk")]
         #[qproperty(f64, xf_a, cxx_name = "xfA")]
         #[qproperty(f64, xf_b, cxx_name = "xfB")]
         #[qproperty(f64, xf_c, cxx_name = "xfC")]
@@ -502,6 +505,9 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "applySelectionSize"]
         fn apply_selection_size(self: Pin<&mut Backend>, w: f64, h: f64) -> bool;
+        #[qinvokable]
+        #[cxx_name = "applySelectionAngle"]
+        fn apply_selection_angle(self: Pin<&mut Backend>, degrees: f64) -> bool;
 
         #[qinvokable]
         #[cxx_name = "applyCornerRadius"]
@@ -840,6 +846,8 @@ pub struct BackendRust {
     sel_h: f64,
     geom_w: f64,
     geom_h: f64,
+    geom_angle: f64,
+    angle_ok: bool,
     pv_x0: f64,
     pv_y0: f64,
     pv_x1: f64,
@@ -1077,6 +1085,7 @@ struct Snapshot {
     selected: i32,
     bounds: Option<KRect>,
     geom: Option<KRect>,
+    angle: Option<f64>,
     can_undo: bool,
     can_redo: bool,
     modified: bool,
@@ -1108,6 +1117,8 @@ impl Default for BackendRust {
             sel_h: 0.0,
             geom_w: 0.0,
             geom_h: 0.0,
+            geom_angle: 0.0,
+            angle_ok: false,
             pv_x0: 0.0,
             pv_y0: 0.0,
             pv_x1: 0.0,
@@ -1288,6 +1299,7 @@ impl BackendRust {
             selected: self.selection.len() as i32,
             bounds: ed.and_then(|e| self.selection.bounds(&e.doc)),
             geom: ed.and_then(|e| e.doc.geometry_bounds(self.selection.ids())),
+            angle: ed.and_then(|e| e.doc.rotation_degrees(self.selection.ids())),
             can_undo: ed.is_some_and(|e| e.can_undo()),
             can_redo: ed.is_some_and(|e| e.can_redo()),
             modified: ed.is_some_and(|e| e.state_id() != self.saved_state),
@@ -2695,6 +2707,27 @@ impl qobject::Backend {
         changed
     }
 
+    pub fn apply_selection_angle(mut self: Pin<&mut Self>, degrees: f64) -> bool {
+        let changed = {
+            let this = self.as_mut().rust_mut().get_mut();
+            let ids = this.selection.ids().to_vec();
+            let Some(ed) = this.editor.as_mut() else {
+                return false;
+            };
+            match ed.doc.rotate_to_command(&ids, degrees) {
+                Some(cmd) => {
+                    let dirty = ed.exec(cmd).ok().flatten();
+                    ed.seal();
+                    this.after_edit(dirty.map(|d| d.inflate(2.0, 2.0)));
+                    true
+                }
+                None => false,
+            }
+        };
+        self.sync();
+        changed
+    }
+
     pub fn apply_corner_radius(mut self: Pin<&mut Self>, radius: f64) {
         let radius = if radius.is_finite() {
             radius.max(0.0)
@@ -3413,6 +3446,8 @@ impl qobject::Backend {
         let (gw, gh) = snap.geom.map_or((0.0, 0.0), |g| (g.width(), g.height()));
         self.as_mut().set_geom_w(gw);
         self.as_mut().set_geom_h(gh);
+        self.as_mut().set_geom_angle(snap.angle.unwrap_or(0.0));
+        self.as_mut().set_angle_ok(snap.angle.is_some());
         self.as_mut().set_can_undo(snap.can_undo);
         self.as_mut().set_can_redo(snap.can_redo);
         self.as_mut().set_modified(snap.modified);

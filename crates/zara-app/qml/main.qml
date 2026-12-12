@@ -2609,12 +2609,13 @@ ApplicationWindow {
                 for (var i = 0; i < item.children.length; ++i) { var r = find(item.children[i], name); if (r) return r }
                 return null
             }
-            var wb = find(optbar, "sizeW"), hb = find(optbar, "sizeH"), chain = find(optbar, "sizeLink")
+            var wb = find(optbar, "sizeW"), hb = find(optbar, "sizeH"), ab = find(optbar, "sizeAngle"), chain = find(optbar, "sizeLink")
             function n2(v) { return Number(v).toFixed(2) }
             function log(what) {
                 console.log("sizecheck " + what + ": geom=" + n2(backend.geomW) + "x" + n2(backend.geomH) + " boxes=" + wb.field.text + "," + hb.field.text
                             + " linked=" + optbar.linked + " objects=" + backend.objectCount + " sel=" + backend.selectionCount
-                            + " enabled=" + wb.enabled + "," + hb.enabled + " chromeHidden=" + root.chromeHidden + " focus=" + (wb.field.activeFocus ? "W" : hb.field.activeFocus ? "H" : root.activeFocusItem === tool ? "canvas" : "other"))
+                            + " angle=" + n2(backend.geomAngle) + " angleBox=" + ab.field.text + " angleEnabled=" + ab.enabled + " angleOk=" + backend.angleOk
+                            + " enabled=" + wb.enabled + "," + hb.enabled + " chromeHidden=" + root.chromeHidden + " focus=" + (wb.field.activeFocus ? "W" : hb.field.activeFocus ? "H" : ab.field.activeFocus ? "angle" : root.activeFocusItem === tool ? "canvas" : "other"))
             }
             function drag(x0, y0, x1, y1) {
                 tc.mousePress(tool, x0, y0, Qt.LeftButton, Qt.NoModifier)
@@ -2644,13 +2645,26 @@ ApplicationWindow {
                 function() { typeInto(wb, "400", Qt.Key_Return) },
                 function() { log("W 400 + Enter with the chain on (expect 400 x " + n2(stash[1] * 2) + ": height doubled with it)") },
                 function() { typeInto(hb, "100", Qt.Key_Tab) },
-                function() { log("H 100 + Tab (expect W follows to " + n2(100 * 400 / (stash[1] * 2)) + ", focus moved to W)") },
+                function() { log("H 100 + Tab (expect W follows to " + n2(100 * 400 / (stash[1] * 2)) + ", focus moved on to the angle box)") },
                 function() { typeInto(hb, "55"); tc.keyClick(Qt.Key_Escape) },
                 function() { log("typed 55 in H then Escape (expect H back to 100, nothing applied, focus on canvas)") },
                 function() { typeInto(wb, "0"); tc.keyClick(Qt.Key_Tab) },
                 function() { log("typed 0 in W then Tab (expect W back to 90.91, nothing applied, focus now in H)") },
+                function() { typeInto(wb, "120", Qt.Key_Return) },
+                function() { typeInto(ab, "30", Qt.Key_Return) },
+                function() { log("angle 30 + Enter (expect angle 30.00, focus back on canvas; the W and H boxes now read the turned shape's outer box)") },
+                function() { tc.keyClick(Qt.Key_Z, Qt.ControlModifier) },
+                function() { log("Ctrl+Z (expect angle 0.00: one step)") },
+                function() { tc.keyClick(Qt.Key_Z, Qt.ShiftModifier | Qt.ControlModifier) },
+                function() { log("Ctrl+Shift+Z (expect angle 30.00 again)") },
+                function() { typeInto(ab, "180", Qt.Key_Return) },
+                function() { log("angle 180 + Enter (expect 180.00, not 0: a half-turn of a rectangle keeps its angle)") },
+                function() { typeInto(ab, "270", Qt.Key_Return) },
+                function() { log("angle 270 + Enter (expect -90.00: angles read between -180 and 180)") },
+                function() { typeInto(ab, "999"); tc.keyClick(Qt.Key_Tab) },
+                function() { log("typed 999 in angle then Tab (expect refused: still -90.00, box back to -90, focus on W)") },
                 function() { tc.keyClick(Qt.Key_Escape); tc.mouseClick(tool, tl * 0.92, th * 0.92, Qt.LeftButton, Qt.NoModifier) },
-                function() { log("clicked empty canvas (expect nothing selected, boxes disabled)") },
+                function() { log("clicked empty canvas (expect nothing selected, boxes disabled, angle box disabled)") },
             ]
             if (stage % 2 === 0) {
                 var i = stage / 2
