@@ -881,6 +881,10 @@ pub struct BackendRust {
     text: Option<TextSession>,
     text_mode: i32,
     text_press: Point,
+    /// Presses on the text being edited: when the last one was, and how many in a row (a double
+    /// click selects a word, a triple click all of it).
+    text_click: Option<(Instant, Point)>,
+    text_clicks: u32,
     text_default: TextStyle,
     /// The path being drawn with the pen, and the anchor whose handles a drag is pulling.
     pen: zara_doc::pen::PenPath,
@@ -1147,6 +1151,8 @@ impl Default for BackendRust {
             text: None,
             text_mode: 0,
             text_press: Point::ZERO,
+            text_click: None,
+            text_clicks: 0,
             text_default: TextStyle::default(),
             pen: zara_doc::pen::PenPath::new(),
             pen_dragging: None,
@@ -1687,6 +1693,37 @@ impl BackendRust {
         self.text_default.clone()
     }
 
+    /// End the text session, if any. Text left with nothing in it is removed (see
+    /// `TextSession::finish`), and the canvas and selection follow.
+    fn end_text(&mut self) {
+        let Some(mut session) = self.text.take() else {
+            return;
+        };
+        self.text_click = None;
+        self.text_clicks = 0;
+        if let Some(ed) = self.editor.as_mut() {
+            if let Some(d) = session.finish(ed) {
+                self.after_edit(Some(d.inflate(4.0, 4.0)));
+            }
+        }
+    }
+
+    /// Count a press on the text being edited: 1 for a single click, 2 for a double, 3 for a
+    /// triple (and it stays 3 after that). A press counts as part of the run when it comes soon
+    /// after the last one and lands about where it did.
+    fn count_text_click(&mut self, p: Point, tol: f64) -> u32 {
+        let now = Instant::now();
+        let again = matches!(self.text_click,
+            Some((t, q)) if now.duration_since(t).as_millis() < 450 && (p - q).hypot() <= tol.max(1.0) * 2.0);
+        self.text_clicks = if again {
+            (self.text_clicks + 1).min(3)
+        } else {
+            1
+        };
+        self.text_click = Some((now, p));
+        self.text_clicks
+    }
+
     /// Start editing the text object `id`, caret at `at` (or the end), and select it.
     fn begin_text_edit(&mut self, id: ObjId, at: Option<Point>) -> bool {
         let Some(ed) = self.editor.as_mut() else {
@@ -1698,6 +1735,7 @@ impl BackendRust {
         if let Some(p) = at {
             session.place_caret(ed, p, false);
         }
+        self.end_text();
         self.text = Some(session);
         self.selection.set(&[id]);
         true
@@ -2757,18 +2795,28 @@ impl qobject::Backend {
             let hit = this.text_at(p, tol);
             let editing_it = hit.is_some() && hit == this.text.as_ref().and_then(|s| s.object());
             if editing_it {
+                let clicks = if extend {
+                    1
+                } else {
+                    this.count_text_click(p, tol)
+                };
                 if let (Some(s), Some(ed)) = (this.text.as_mut(), this.editor.as_mut()) {
-                    s.place_caret(ed, p, extend);
+                    match clicks {
+                        1 => s.place_caret(ed, p, extend),
+                        2 => s.select_word_at(ed, p),
+                        _ => s.select_all(ed),
+                    }
                 }
                 1
             } else if let Some(id) = hit {
                 if this.begin_text_edit(id, Some(p)) {
+                    this.count_text_click(p, tol);
                     1
                 } else {
                     2
                 }
             } else {
-                this.text = None;
+                this.end_text();
                 2
             }
         };
@@ -2784,8 +2832,11 @@ impl qobject::Backend {
         };
         if mode == 1 {
             let this = self.as_mut().rust_mut().get_mut();
-            if let (Some(s), Some(ed)) = (this.text.as_mut(), this.editor.as_mut()) {
-                s.place_caret(ed, Point::new(x, y), true);
+            // A drag that follows a double or triple click would only shrink the selection it made.
+            if this.text_clicks < 2 {
+                if let (Some(s), Some(ed)) = (this.text.as_mut(), this.editor.as_mut()) {
+                    s.place_caret(ed, Point::new(x, y), true);
+                }
             }
         } else if mode == 2 {
             self.as_mut().set_pv_x0(press.x.min(x));
@@ -2827,7 +2878,35 @@ impl qobject::Backend {
             let this = self.as_mut().rust_mut().get_mut();
             let p = Point::new(x, y);
             match this.text_at(p, tol) {
-                Some(id) => this.begin_text_edit(id, Some(p)),
+                Some(id) => {
+                    let same = this.text.as_ref().and_then(|s| s.object()) == Some(id);
+                    // The press that started this double click may already have selected the word
+                    // (Text tool); do not start the session over, which would collapse it.
+                    let ok = if same {
+                        if this.text_clicks < 2 {
+                            if let (Some(s), Some(ed)) = (this.text.as_mut(), this.editor.as_mut())
+                            {
+                                s.select_word_at(ed, p);
+                            }
+                        }
+                        true
+                    } else {
+                        this.begin_text_edit(id, Some(p))
+                    };
+                    if ok {
+                        // Entering with a double click: the word is selected, and one more quick
+                        // click selects all.
+                        if !same {
+                            if let (Some(s), Some(ed)) = (this.text.as_mut(), this.editor.as_mut())
+                            {
+                                s.select_word_at(ed, p);
+                            }
+                        }
+                        this.text_clicks = 2;
+                        this.text_click = Some((Instant::now(), p));
+                    }
+                    ok
+                }
                 None => false,
             }
         };
@@ -2886,7 +2965,7 @@ impl qobject::Backend {
     pub fn text_exit(mut self: Pin<&mut Self>) {
         {
             let this = self.as_mut().rust_mut().get_mut();
-            this.text = None;
+            this.end_text();
             this.text_mode = 0;
             this.seal_history();
         }

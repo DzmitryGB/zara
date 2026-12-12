@@ -45,6 +45,11 @@ pub struct TextSession {
     /// The style of a not-yet-created text.
     style: TextStyle,
     pub sel: TextSel,
+    /// Was the object made by this session (so an empty ending leaves no trace at all)?
+    created: bool,
+    /// The undo depth right after the object was made: while it is unchanged, the typing since
+    /// is still part of the one undo step that made it.
+    created_depth: usize,
 }
 
 impl TextSession {
@@ -61,6 +66,8 @@ impl TextSession {
             pending: None,
             style,
             sel: TextSel::at(end),
+            created: false,
+            created_depth: 0,
         })
     }
 
@@ -73,6 +80,8 @@ impl TextSession {
             pending: Some((at, width)),
             style,
             sel: TextSel::default(),
+            created: false,
+            created_depth: 0,
         }
     }
 
@@ -128,6 +137,52 @@ impl TextSession {
         let l = layout(&text, &style, width);
         self.sel.move_to(l.hit(local.x, local.y), extend);
         ed.seal();
+    }
+
+    /// Select the word at world point `p` (a double click), without the space after it.
+    pub fn select_word_at(&mut self, ed: &mut Editor, p: Point) {
+        let Some((text, style, width, world)) = self.parts(ed) else {
+            return;
+        };
+        let local = world.inverse() * p;
+        let (a, b) = layout(&text, &style, width).word_at(local.x, local.y);
+        self.sel.anchor = a;
+        self.sel.caret = b;
+        ed.seal();
+    }
+
+    /// Select all of the text (a triple click).
+    pub fn select_all(&mut self, ed: &mut Editor) {
+        let Some((text, ..)) = self.parts(ed) else {
+            return;
+        };
+        self.sel.anchor = 0;
+        self.sel.caret = text.len();
+        ed.seal();
+    }
+
+    /// End the session. Text with nothing in it (or only spaces and line breaks) is invisible
+    /// and cannot be clicked, so the object is removed rather than left behind. When this
+    /// session made it and no caret move has split the typing, the whole run is taken back
+    /// as if the text had never been started; otherwise the removal is one undo step of its
+    /// own. Returns the area to repaint when the document changed.
+    pub fn finish(&mut self, ed: &mut Editor) -> Option<Rect> {
+        let id = self.obj.take()?;
+        let empty = match ed.doc.node(id).map(|n| &n.kind) {
+            Some(Kind::Text { text, .. }) => text.trim().is_empty(),
+            _ => false,
+        };
+        if !empty {
+            return None;
+        }
+        if self.created && ed.undo_depth() == self.created_depth {
+            if let Ok(Some(dirty)) = ed.discard_run(TEXT_RUN) {
+                return dirty;
+            }
+        }
+        ed.exec_merging(Command::Remove { id }, TEXT_RUN)
+            .ok()
+            .flatten()
     }
 
     /// Apply a key. Typing creates the text object when this is the first character.
@@ -198,6 +253,8 @@ impl TextSession {
                 TEXT_RUN,
             )?;
             self.obj = Some(id);
+            self.created = true;
+            self.created_depth = ed.undo_depth();
             out.created = Some(id);
         }
         Ok(out)

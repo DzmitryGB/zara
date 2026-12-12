@@ -1,6 +1,7 @@
 //! Editing a text string with a caret and a selection: the keys a text field understands.
 //! Pure logic over a [`TextLayout`]; the application feeds it keystrokes and shows the result.
 
+use parley::editing::Selection as WordSelection;
 use parley::{Affinity, Cursor};
 
 use crate::TextLayout;
@@ -89,6 +90,16 @@ impl TextLayout {
         } else {
             c.previous_visual_word(&self.layout).index()
         }
+    }
+
+    /// The byte range of the word at layout point `(x, y)`, without the spaces after it. Past the
+    /// end of the text it is the last word.
+    pub fn word_at(&self, x: f64, y: f64) -> (usize, usize) {
+        let r = WordSelection::word_from_point(&self.layout, x as f32, y as f32).text_range();
+        let len = self.text.len();
+        let (a, b) = (r.start.min(len), r.end.min(len));
+        let kept = self.text[a..b].trim_end().len();
+        (a, if kept > 0 { a + kept } else { b })
     }
 
     /// The start or end of the line holding `index`.
@@ -337,6 +348,31 @@ mod tests {
         assert_eq!(s, Selection::at(0));
         let (_, s) = run("ab", Selection::at(2), &[(Key::Right, false)]);
         assert_eq!(s, Selection::at(2));
+    }
+
+    #[test]
+    fn the_word_under_a_point_has_no_trailing_space_and_clamps_at_the_ends() {
+        let text = "hello brave  new\nworld";
+        let l = layout(text, &TextStyle::default(), None);
+        let at = |i: usize| {
+            let r = l.caret(i);
+            (r.x0 + 1.0, r.center().y)
+        };
+        let word = |i: usize| {
+            let (x, y) = at(i);
+            let (a, b) = l.word_at(x, y);
+            &text[a..b]
+        };
+        assert_eq!(word(1), "hello");
+        assert_eq!(word(8), "brave");
+        assert_eq!(word(14), "new");
+        assert_eq!(word(19), "world", "a word on the second line");
+        // Far past the end of the line and of the text: the last word.
+        let (a, b) = l.word_at(1e6, l.caret(19).center().y);
+        assert_eq!(&text[a..b], "world");
+        // An empty text has no word.
+        let e = layout("", &TextStyle::default(), None);
+        assert_eq!(e.word_at(5.0, 5.0), (0, 0));
     }
 
     #[test]

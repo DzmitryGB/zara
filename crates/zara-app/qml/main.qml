@@ -3111,6 +3111,89 @@ ApplicationWindow {
 
         // Text: type point text, restyle it, make area text by dragging, edit with the keyboard and
         // the mouse, then undo everything and check the picture is exactly as it started.
+        // Double and triple clicks in text, and empty text being destroyed. Several presses inside one
+        // call are well within the double-click time, like fast clicks.
+        function textselScript() {
+            if (!idle()) return
+            function X(f) { return canvas.worldX(canvas.width * f) }
+            function Y(f) { return canvas.worldY(canvas.height * f) }
+            var tol = 4 / canvas.scale
+            function sel() { return JSON.stringify(backend.textSelectedText()) }
+            function click(x, y, n) {
+                for (var i = 0; i < n; i++) { backend.textPress(x, y, tol, 0); backend.textEnd(x, y, false) }
+            }
+            if (stage === 0) {
+                stage = 1
+                save("before", null, true)
+            } else if (stage === 1) {
+                var n0 = backend.objectCount
+                root.activeTool = 7
+                backend.textPress(X(0.1), Y(0.3), tol, 0); backend.textEnd(X(0.1), Y(0.3), false)
+                backend.textKey(0, "alpha beta gamma delta", 0)
+                backend.textExit()
+                var x0 = X(0.1)
+                // The text starts at x0; scan to find where each word lies (3 clicks, 3 spots).
+                var out = []
+                for (var dx = 6; dx <= 300; dx += 6) {
+                    click(x0 + dx, Y(0.3) - 6, 2)
+                    var w = backend.textSelectedText()
+                    if (out.length === 0 || out[out.length - 1] !== w) out.push(w)
+                    backend.textExit()
+                }
+                console.log("textselcheck words met by double clicks while scanning right: " + JSON.stringify(out) + " (expect each word whole, no spaces)")
+                click(x0 + 60, Y(0.3) - 6, 1)
+                console.log("textselcheck single click: selected=" + sel() + " (expect empty)")
+                click(x0 + 60, Y(0.3) - 6, 1)
+                console.log("textselcheck a second quick click: selected=" + sel() + " (expect one word)")
+                click(x0 + 60, Y(0.3) - 6, 1)
+                console.log("textselcheck a third quick click: selected=" + sel() + " (expect the whole text)")
+                click(x0 + 200, Y(0.3) - 6, 1)
+                console.log("textselcheck a click far away starts over: selected=" + sel() + " (expect empty)")
+                // A double click with the Select tool starts editing and selects the word.
+                backend.textExit()
+                root.activeTool = -1
+                backend.textBeginAt(x0 + 60, Y(0.3) - 6, tol)
+                console.log("textselcheck Select-tool double click: selected=" + sel() + " editing=" + backend.textEditing + " (expect one word, editing)")
+                click(x0 + 60, Y(0.3) - 6, 1)
+                console.log("textselcheck one more quick press then: selected=" + sel() + " (expect the whole text)")
+                backend.textExit()
+                console.log("textselcheck objects after all that: " + backend.objectCount + " (expect " + (n0 + 1) + ")")
+                stage = 2
+            } else if (stage === 2) {
+                stage = 3
+                save("sel", function() {
+                    // Empty text: type then delete everything, and leave. The object goes, and so does the typing
+                    // from the undo history.
+                    root.activeTool = 7
+                    var n1 = backend.objectCount, u1 = backend.canUndo
+                    backend.textPress(X(0.1), Y(0.6), tol, 0); backend.textEnd(X(0.1), Y(0.6), false)
+                    backend.textKey(0, "oops", 0)
+                    var during = backend.objectCount
+                    for (var i = 0; i < 4; i++) backend.textKey(1, "", 0)   // backspace
+                    console.log("textselcheck emptied while editing: objects=" + backend.objectCount + " (expect " + during + ", still there)")
+                    backend.textExit()
+                    console.log("textselcheck after leaving: objects=" + backend.objectCount + " (expect " + n1 + ") selected=" + backend.selectionCount + " (expect 0)")
+                    // A click that never typed leaves nothing either.
+                    backend.textPress(X(0.1), Y(0.7), tol, 0); backend.textEnd(X(0.1), Y(0.7), false)
+                    backend.textExit()
+                    console.log("textselcheck click and leave: objects=" + backend.objectCount + " (expect " + n1 + ")")
+                    // Existing text emptied: comes back with one undo.
+                    backend.textPress(x0b(), Y(0.3) - 6, tol, 0); backend.textEnd(x0b(), Y(0.3) - 6, false)
+                    backend.textKey(14, "", 0)
+                    backend.textKey(1, "", 0)
+                    backend.textExit()
+                    console.log("textselcheck emptied the existing text and left: objects=" + backend.objectCount + " (expect " + (n1 - 1) + ")")
+                    backend.undo()
+                    console.log("textselcheck one undo: objects=" + backend.objectCount + " (expect " + n1 + ")")
+                    function x0b() { return X(0.1) + 20 }
+                })
+            } else if (stage === 3) {
+                stage = 4
+                root.closeConfirmed = true     // the document is modified; quitting must not ask
+                save("after", null)
+            }
+        }
+
         function textScript() {
             if (!idle()) return
             function X(f) { return canvas.worldX(canvas.width * f) }
@@ -3423,6 +3506,7 @@ ApplicationWindow {
             if (kind === "pen") { penScript(); return }
             if (kind === "node") { nodeScript(); return }
             if (kind === "text") { textScript(); return }
+            if (kind === "textsel") { textselScript(); return }
             if (kind === "corners") { cornersScript(); return }
             if (kind === "arrange") { arrangeScript(); return }
             if (kind === "topath") { topathScript(); return }

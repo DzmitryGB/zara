@@ -430,3 +430,120 @@ fn a_bigger_size_keeps_the_aligned_anchor_and_area_text_is_untouched() {
         kurbo::Affine::translate((50.0, 60.0))
     );
 }
+
+// ---- ending a session leaves no empty text behind ----
+
+#[test]
+fn text_made_and_emptied_in_one_run_leaves_no_trace() {
+    let (mut ed, layer) = setup();
+    let nodes = ed.doc.len();
+    let mut s = TextSession::start_new(&mut ed, Point::new(10.0, 10.0), None, TextStyle::default());
+    type_str(&mut s, &mut ed, layer, "ab");
+    assert_eq!(ed.doc.len(), nodes + 1);
+    s.key(&mut ed, layer, Key::Backspace, false).unwrap();
+    s.key(&mut ed, layer, Key::Backspace, false).unwrap();
+    // Still there while editing (the caret needs somewhere to be).
+    assert_eq!(ed.doc.len(), nodes + 1);
+    assert!(s.finish(&mut ed).is_some());
+    assert_eq!(ed.doc.len(), nodes, "the empty object is destroyed");
+    assert!(
+        !ed.can_undo(),
+        "and the typing that made it is not an undo step"
+    );
+    assert!(!ed.can_redo());
+}
+
+#[test]
+fn text_emptied_after_a_caret_move_is_removed_in_its_own_step() {
+    let (mut ed, layer) = setup();
+    let nodes = ed.doc.len();
+    let mut s = TextSession::start_new(&mut ed, Point::new(10.0, 10.0), None, TextStyle::default());
+    type_str(&mut s, &mut ed, layer, "a");
+    let id = s.object().unwrap();
+    s.key(&mut ed, layer, Key::Left, false).unwrap(); // seals the run
+    s.key(&mut ed, layer, Key::Delete, false).unwrap();
+    assert_eq!(text_of(&ed, id), "");
+    s.finish(&mut ed);
+    assert_eq!(ed.doc.len(), nodes);
+    // The creation is still there to undo: one undo brings back the object as it was before the
+    // emptying (with its "a"), and nothing odd happens.
+    ed.undo().unwrap();
+    assert_eq!(text_of(&ed, id), "a");
+}
+
+#[test]
+fn an_existing_text_emptied_comes_back_with_one_undo() {
+    let (mut ed, layer) = setup();
+    let mut s = TextSession::start_new(&mut ed, Point::new(10.0, 10.0), None, TextStyle::default());
+    type_str(&mut s, &mut ed, layer, "keep me");
+    let id = s.object().unwrap();
+    ed.seal();
+    let mut s = TextSession::edit(&mut ed, id).unwrap();
+    s.key(&mut ed, layer, Key::SelectAll, false).unwrap();
+    s.key(&mut ed, layer, Key::Backspace, false).unwrap();
+    s.finish(&mut ed);
+    assert!(ed.doc.node(id).is_none());
+    ed.undo().unwrap();
+    assert_eq!(text_of(&ed, id), "keep me");
+}
+
+#[test]
+fn spaces_only_count_as_empty_and_real_text_stays() {
+    let (mut ed, layer) = setup();
+    let mut s = TextSession::start_new(&mut ed, Point::new(10.0, 10.0), None, TextStyle::default());
+    type_str(&mut s, &mut ed, layer, "  \n ");
+    let id = s.object().unwrap();
+    s.finish(&mut ed);
+    assert!(ed.doc.node(id).is_none());
+
+    let mut s = TextSession::start_new(&mut ed, Point::new(10.0, 10.0), None, TextStyle::default());
+    type_str(&mut s, &mut ed, layer, "x");
+    let id = s.object().unwrap();
+    assert!(s.finish(&mut ed).is_none());
+    assert_eq!(text_of(&ed, id), "x");
+    // A session that never typed anything has nothing to remove either.
+    let mut s = TextSession::start_new(&mut ed, Point::new(10.0, 10.0), None, TextStyle::default());
+    assert!(s.finish(&mut ed).is_none());
+}
+
+// ---- double and triple click ----
+
+#[test]
+fn a_double_click_selects_the_word_without_its_space_and_a_triple_click_all() {
+    let (mut ed, layer) = setup();
+    let mut s = TextSession::start_new(&mut ed, Point::new(0.0, 0.0), None, TextStyle::default());
+    type_str(&mut s, &mut ed, layer, "hello brave new world");
+    let id = s.object().unwrap();
+    let l = zara_text::layout("hello brave new world", &TextStyle::default(), None);
+    let world = ed.doc.world_transform(id).unwrap();
+    let at = |i: usize| {
+        let r = l.caret(i);
+        world * Point::new(r.x0 + 1.0, r.center().y)
+    };
+    // In the middle of "brave" (bytes 6..11).
+    s.select_word_at(&mut ed, at(8));
+    assert_eq!(s.sel.range(), (6, 11));
+    assert_eq!(s.selected_text(&ed), "brave");
+    // The first and the last word.
+    s.select_word_at(&mut ed, at(1));
+    assert_eq!(s.selected_text(&ed), "hello");
+    s.select_word_at(&mut ed, at(19));
+    assert_eq!(s.selected_text(&ed), "world");
+    s.select_all(&mut ed);
+    assert_eq!(s.selected_text(&ed), "hello brave new world");
+}
+
+#[test]
+fn a_word_selection_ends_the_typing_run_so_the_next_typing_is_a_new_step() {
+    let (mut ed, layer) = setup();
+    let mut s = TextSession::start_new(&mut ed, Point::new(0.0, 0.0), None, TextStyle::default());
+    type_str(&mut s, &mut ed, layer, "one two");
+    let id = s.object().unwrap();
+    let depth = ed.undo_depth();
+    s.select_all(&mut ed);
+    type_str(&mut s, &mut ed, layer, "x");
+    assert_eq!(text_of(&ed, id), "x");
+    assert_eq!(ed.undo_depth(), depth + 1);
+    ed.undo().unwrap();
+    assert_eq!(text_of(&ed, id), "one two");
+}
