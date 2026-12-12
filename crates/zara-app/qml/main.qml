@@ -13,7 +13,18 @@ ApplicationWindow {
     visible: true
     title: (backend.filePath !== "" ? String(backend.filePath).split("/").pop() : "Untitled")
            + (backend.modified ? " *" : "") + " — Zara"
-    color: "#e0e0e0"
+    color: Theme.window
+    // Every standard control, menu, dialog and tooltip takes its colours from here.
+    palette {
+        window: Theme.window; windowText: Theme.text
+        base: Theme.field; text: Theme.text; alternateBase: Theme.surface
+        button: Theme.surface; buttonText: Theme.text
+        highlight: Theme.accent; highlightedText: Theme.textStrong
+        light: Theme.surfaceHover; midlight: Theme.surfaceHover; mid: Theme.border; dark: Theme.border; shadow: "#000000"
+        placeholderText: Theme.textDim; brightText: Theme.textStrong
+        toolTipBase: "#101114"; toolTipText: Theme.text
+        link: Theme.accentHover
+    }
 
     // The active tool: -1 select, 0 rectangle, 1 ellipse, 2 line, 3 hand, 4 zoom, 5 pen, 6 node, 7 text.
     // Interface settings, kept between sessions (and, for tests, under XDG_CONFIG_HOME).
@@ -274,7 +285,7 @@ ApplicationWindow {
                 Layout.preferredHeight: Math.min(300, contentHeight)
                 clip: true
                 model: pdfPages
-                delegate: CheckBox {
+                delegate: Check {
                     text: "Page " + (index + 1) + "     " + size + " px"
                     checked: on
                     onToggled: pdfPages.setProperty(index, "on", checked)
@@ -282,7 +293,7 @@ ApplicationWindow {
             }
             Label {
                 text: "Each page becomes a group, laid out side by side."
-                color: "#666"
+                color: Theme.textDim
             }
         }
     }
@@ -369,8 +380,8 @@ ApplicationWindow {
                 }
                 Label { text: "dpi" }
             }
-            CheckBox { id: transparentBox; text: "Transparent background" }
-            CheckBox {
+            Check { id: transparentBox; text: "Transparent background" }
+            Check {
                 id: selectionBox
                 text: "Selection only"
                 enabled: backend.selectionCount > 0
@@ -378,7 +389,7 @@ ApplicationWindow {
             }
             Label {
                 text: backend.pngSize(pngOptions.dpi, pngOptions.selOnly && backend.selectionCount > 0)
-                color: "#555"
+                color: Theme.textDim
             }
         }
     }
@@ -425,7 +436,7 @@ ApplicationWindow {
                 text: backend.importNotes
                 wrapMode: Text.Wrap
                 Layout.preferredWidth: 420
-                color: "#904010"
+                color: Theme.warning
             }
         }
     }
@@ -2455,13 +2466,21 @@ ApplicationWindow {
                 function() { var z = find(pill, "zoomReadout"); tc.mouseClick(z, z.width / 2, z.height / 2, Qt.LeftButton, Qt.NoModifier) },
                 function() { var m = pill.zoomMenuPopup; var out = []
                              for (var i = 0; i < m.count; i++) out.push(m.itemAt(i).text + (m.itemAt(i).checked ? "*" : ""))
-                             console.log("steadycheck zoom menu opened=" + m.opened + " items: " + out.join(" ") + " (the current step is starred)") },
+                             console.log("steadycheck zoom menu opened=" + m.opened + " items: " + out.join(" ") + " (the current step is starred)")
+                             m.contentItem.grabToImage(function(r) { r.saveToFile("target/menu-zoom.png") })
+                             m.parent.grabToImage(function(r) { r.saveToFile("target/menu-zoom-btn.png") }) },
+
                 function() { var m = pill.zoomMenuPopup, it = null
                              for (var i = 0; i < m.count; i++) if (m.itemAt(i).objectName === "zoomPreset-4") it = m.itemAt(i)
                              tc.mouseClick(it, it.width / 2, it.height / 2, Qt.LeftButton, Qt.NoModifier) },
                 function() { console.log("steadycheck chose 50%: zoomIndex=" + canvas.zoomIndex + " (expect -4) readout='" + find(pill, "zoomReadout").text + "' menu closed=" + !pill.zoomMenuPopup.opened + " fit lit=" + find(pill, "fitChip").active) },
                 function() { chip("fitChip") },
                 function() { console.log("steadycheck Fit again: fit lit=" + find(pill, "fitChip").active + " zoom=" + canvas.scale.toFixed(3)) },
+                function() { root.menuBar.menuAt(2).popup(60, 0) },
+                function() { var vm = root.menuBar.menuAt(2)
+                             console.log("steadycheck object menu opened=" + vm.opened + " title=" + vm.title)
+                             vm.contentItem.grabToImage(function(r) { r.saveToFile("target/menu-object.png") }) },
+                function() { root.menuBar.menuAt(2).close() },
                 function() { chip("gridChip"); chip("snapChip") },
                 function() { var g = find(pill, "gridChip"), s = find(pill, "snapChip")
                              console.log("steadycheck clicked Grid and Snap: grid=" + actGrid.checked + " snap=" + actObjSnap.checked + " chips lit " + g.active + "/" + s.active + " objects=" + backend.objectCount + " (Snap starts on, so expect grid on and snap off, 1 object)") },

@@ -31,12 +31,12 @@ Rectangle {
     // The colour popup (fill or stroke), for the scenarios to look at.
     readonly property alias pickerPopup: pop
 
-    color: "#f4f4f4"
+    color: Theme.window
     implicitHeight: Math.max(flow.implicitHeight, extraRow.implicitHeight) + 12
     height: implicitHeight
     clip: true
 
-    Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 1; color: "#c8c8c8" }
+    Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 1; color: Theme.divider }
 
     // Numbers shown in the boxes: up to two decimals, no trailing zeros.
     function fmt(v) { return String(Number((v || 0).toFixed(2))) }
@@ -106,7 +106,7 @@ Rectangle {
             // Leaving with something half-typed that is not a valid number puts the old one back.
             onActiveFocusChanged: if (!activeFocus) nb.refresh()
         }
-        Label { text: nb.unit; visible: text !== ""; color: "#808080"; anchors.verticalCenter: parent.verticalCenter }
+        Label { text: nb.unit; visible: text !== ""; color: Theme.textDim; anchors.verticalCenter: parent.verticalCenter }
     }
 
     // A compact slider with its label and value: a percentage (0 is solid, 100 invisible) or, with
@@ -164,7 +164,7 @@ Rectangle {
                         required property int index
                         height: 1.6; radius: 0.8
                         width: ab.mode === "justify" ? 14 : modelData
-                        color: ab.checked ? "#2979ff" : "#505050"
+                        color: ab.checked ? Theme.accent : Theme.textDim
                         x: ab.mode === "center" ? (14 - width) / 2 : ab.mode === "end" ? 14 - width : 0
                     }
                 }
@@ -184,7 +184,7 @@ Rectangle {
         spacing: 4
         enabled: bar.hasSel
         opacity: bar.hasSel ? 1 : 0.45
-        CheckBox {
+        Check {
             text: pr.title
             focusPolicy: Qt.NoFocus
             checked: pr.on
@@ -197,7 +197,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             color: pr.color
             opacity: pr.on ? 1 : 0.35
-            border.color: pop.opened && pop.which === pr.which ? "#2979ff" : "#808080"
+            border.color: pop.opened && pop.which === pr.which ? Theme.accent : Theme.borderStrong
             border.width: pop.opened && pop.which === pr.which ? 2 : 1
             MouseArea { anchors.fill: parent; onClicked: bar.openPicker(pr.which, sw) }
         }
@@ -211,6 +211,7 @@ Rectangle {
         focus: false
         modal: false
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        background: Rectangle { radius: 8; color: Theme.window; border.color: Theme.border }
         contentItem: ColorPicker {
             implicitWidth: 224
             implicitHeight: 200
@@ -259,15 +260,15 @@ Rectangle {
                     opacity: sizeRow.has ? 1 : 0.45
                     Rectangle {
                         width: 14; height: 9; radius: 4.5; y: 9.5; x: bar.linked ? 4.5 : 1
-                        color: "transparent"; border.width: 1.8; border.color: bar.linked ? "#2979ff" : "#707070"
+                        color: "transparent"; border.width: 1.8; border.color: bar.linked ? Theme.accent : Theme.textDim
                         Behavior on x { NumberAnimation { duration: 90 } }
                     }
                     Rectangle {
                         width: 14; height: 9; radius: 4.5; y: 9.5; x: bar.linked ? 11.5 : 15
-                        color: "transparent"; border.width: 1.8; border.color: bar.linked ? "#2979ff" : "#707070"
+                        color: "transparent"; border.width: 1.8; border.color: bar.linked ? Theme.accent : Theme.textDim
                         Behavior on x { NumberAnimation { duration: 90 } }
                     }
-                    Rectangle { anchors.fill: parent; radius: 5; color: chainMouse.containsMouse ? "#1a000000" : "transparent" }
+                    Rectangle { anchors.fill: parent; radius: 5; color: chainMouse.containsMouse ? Theme.hover : "transparent" }
                     MouseArea {
                         id: chainMouse
                         anchors.fill: parent
@@ -437,7 +438,7 @@ Rectangle {
                 Label {
                     visible: !bar.backend.nodeSelected
                     anchors.verticalCenter: parent.verticalCenter
-                    color: "#808080"
+                    color: Theme.textDim
                     text: "Click a node. Double-click a line to add one."
                 }
             }
@@ -457,7 +458,7 @@ Rectangle {
                     objectName: "fadeIcon"
                     width: 22; height: 22
                     anchors.verticalCenter: parent.verticalCenter
-                    Rectangle { anchors.fill: parent; radius: 3; color: "white"; border.color: "#808080"; border.width: 1 }
+                    Rectangle { anchors.fill: parent; radius: 3; color: "white"; border.color: Theme.border; border.width: 1 }
                     Repeater {
                         model: [[1, 1], [2, 2], [1, 3], [3, 1], [3, 3]]
                         delegate: Rectangle {

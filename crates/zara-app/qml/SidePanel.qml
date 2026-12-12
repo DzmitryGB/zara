@@ -13,9 +13,9 @@ Rectangle {
     property string pathStatus: ""
 
     width: expanded ? 248 : 26
-    color: "#f4f4f4"
+    color: Theme.window
 
-    Rectangle { width: 1; height: parent.height; color: "#c8c8c8" }   // left edge
+    Rectangle { width: 1; height: parent.height; color: Theme.divider }   // left edge
 
     Button {
         id: fold
@@ -91,7 +91,7 @@ Rectangle {
                 Label {
                     width: parent.width
                     wrapMode: Text.WordWrap
-                    color: panel.pathStatus === "" ? "#808080" : "#b04020"
+                    color: panel.pathStatus === "" ? Theme.textDim : Theme.warning
                     text: panel.pathStatus !== "" ? panel.pathStatus
                           : panel.backend.selectionCount < 2 ? "Select two or more shapes." : ""
                 }
@@ -122,7 +122,7 @@ Rectangle {
                             width: layerList.width
                             height: 30
                             radius: 3
-                            color: modelData.active ? "#d6e4ff" : (rowArea.containsMouse ? "#ececec" : "transparent")
+                            color: modelData.active ? Theme.rowActive : (rowArea.containsMouse ? Theme.row : "transparent")
 
                             MouseArea {
                                 id: rowArea
@@ -135,7 +135,7 @@ Rectangle {
                                 id: eye
                                 anchors { left: parent.left; leftMargin: 6; verticalCenter: parent.verticalCenter }
                                 text: row.modelData.visible ? "\u25C9" : "\u25CB"
-                                color: row.modelData.visible ? "#202020" : "#a0a0a0"
+                                color: row.modelData.visible ? Theme.text : Theme.textOff
                                 font.pixelSize: 16
                                 MouseArea {
                                     anchors { fill: parent; margins: -4 }
@@ -150,7 +150,7 @@ Rectangle {
                                 anchors { left: eye.right; leftMargin: 8; right: count.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
                                 text: row.modelData.name
                                 elide: Text.ElideRight
-                                color: row.modelData.visible ? "#202020" : "#909090"
+                                color: row.modelData.visible ? Theme.text : Theme.textOff
                                 font.bold: row.modelData.active
                             }
                             TextField {
@@ -167,7 +167,7 @@ Rectangle {
                                 id: count
                                 anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
                                 text: row.modelData.count
-                                color: "#808080"
+                                color: Theme.textDim
                             }
                         }
                     }

@@ -1,16 +1,18 @@
-use cxx_qt_build::{CxxQtBuilder, QmlModule};
+use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
 fn main() {
     // SAFETY: only adds an include path for our own headers.
     unsafe {
         CxxQtBuilder::new_qml_module(QmlModule::new("com.zara.app").qml_files([
-            "qml/main.qml",
-            "qml/ColorPicker.qml",
-            "qml/Section.qml",
-            "qml/SidePanel.qml",
-            "qml/Toolbar.qml",
-            "qml/OptionsBar.qml",
-            "qml/StatusPill.qml",
+            QmlFile::from("qml/main.qml"),
+            QmlFile::from("qml/ColorPicker.qml"),
+            QmlFile::from("qml/Section.qml"),
+            QmlFile::from("qml/SidePanel.qml"),
+            QmlFile::from("qml/Toolbar.qml"),
+            QmlFile::from("qml/OptionsBar.qml"),
+            QmlFile::from("qml/StatusPill.qml"),
+            QmlFile::from("qml/Check.qml"),
+            QmlFile::from("qml/Theme.qml").singleton(true),
         ]))
         .qt_module("Quick")
         .qt_module("Qml")

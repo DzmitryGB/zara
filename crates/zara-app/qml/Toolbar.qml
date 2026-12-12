@@ -73,8 +73,8 @@ Item {
         id: pill
         anchors.fill: parent
         radius: 16
-        color: "#e61c1d21"
-        border.color: "#33ffffff"
+        color: Theme.glass
+        border.color: Theme.divider
         border.width: 1
         // A click on the pill's own background must not reach the canvas under it and draw.
         MouseArea { anchors.fill: parent; hoverEnabled: true }
@@ -117,7 +117,7 @@ Item {
                     Rectangle {
                         anchors { fill: parent; margins: 3 }
                         radius: 11
-                        color: cellItem.active ? "#3d7bf7" : (mouse.containsMouse ? "#30ffffff" : "transparent")
+                        color: cellItem.active ? Theme.accent : (mouse.containsMouse ? Theme.hover : "transparent")
                         Behavior on color { ColorAnimation { duration: 110 } }
                     }
                     // The icon: a round-capped stroke of the path data, scaled from its 24-unit box.
@@ -128,7 +128,7 @@ Item {
                         antialiasing: true
                         preferredRendererType: Shape.CurveRenderer
                         ShapePath {
-                            strokeColor: cellItem.active ? "white" : (mouse.containsMouse ? "white" : "#d4d7de")
+                            strokeColor: cellItem.active ? "white" : (mouse.containsMouse ? "white" : Theme.text)
                             strokeWidth: 1.7
                             fillColor: "transparent"
                             capStyle: ShapePath.RoundCap

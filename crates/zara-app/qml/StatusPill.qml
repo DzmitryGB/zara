@@ -40,8 +40,8 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: 15
-        color: "#e61c1d21"
-        border.color: "#33ffffff"
+        color: Theme.glass
+        border.color: Theme.divider
         border.width: 1
         // A click on the pill's own background must not reach the canvas under it.
         MouseArea { anchors.fill: parent; hoverEnabled: true }
@@ -57,14 +57,14 @@ Item {
         implicitWidth: label.implicitWidth + 16
         implicitHeight: 22
         radius: 11
-        color: active ? "#3d7bf7" : (m.containsMouse ? "#30ffffff" : "transparent")
+        color: active ? Theme.accent : (m.containsMouse ? Theme.hover : "transparent")
         Behavior on color { ColorAnimation { duration: 110 } }
         Label {
             id: label
             anchors.centerIn: parent
             text: chip.text
             font.pixelSize: 12
-            color: chip.active || m.containsMouse ? "white" : "#d4d7de"
+            color: chip.active || m.containsMouse ? "white" : Theme.text
         }
         MouseArea {
             id: m
@@ -89,14 +89,14 @@ Item {
             implicitWidth: zoomLabel.implicitWidth + 28
             implicitHeight: 22
             radius: 11
-            color: zoomMenu.opened ? "#3a3d46" : (zoomMouse.containsMouse ? "#30ffffff" : "transparent")
+            color: zoomMenu.opened ? Theme.surfaceHover : (zoomMouse.containsMouse ? Theme.hover : "transparent")
             Behavior on color { ColorAnimation { duration: 110 } }
             Label {
                 id: zoomLabel
                 x: 9
                 anchors.verticalCenter: parent.verticalCenter
                 font.pixelSize: 12
-                color: zoomMouse.containsMouse || zoomMenu.opened ? "white" : "#d4d7de"
+                color: zoomMouse.containsMouse || zoomMenu.opened ? "white" : Theme.text
                 text: zoomButton.text
             }
             // A small down-pointing arrow.
@@ -147,7 +147,7 @@ Item {
             verticalAlignment: Text.AlignVCenter
             rightPadding: 3
             font.pixelSize: 12
-            color: "#8c909c"
+            color: Theme.textDim
             text: "Snap"
         }
         Chip {

@@ -16,7 +16,7 @@ Item {
         id: header
         width: parent.width
         height: 28
-        color: headerArea.containsMouse ? "#e4e4e4" : "#ebebeb"
+        color: headerArea.containsMouse ? Theme.surfaceHover : Theme.surface
         Label {
             anchors { left: parent.left; leftMargin: 10; verticalCenter: parent.verticalCenter }
             text: (section.expanded ? "▾  " : "▸  ") + section.title
