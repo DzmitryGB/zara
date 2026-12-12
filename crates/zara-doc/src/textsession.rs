@@ -8,7 +8,7 @@
 
 use kurbo::{Affine, BezPath, Line, Point, Rect, Shape};
 use zara_text::edit::{self, Key, Selection as TextSel};
-use zara_text::{layout, TextStyle};
+use zara_text::{layout, Align, TextStyle};
 
 use crate::tools::{text_shape, NewShape};
 use crate::{Command, DocError, Editor, Kind, Node, ObjId, SubTree};
@@ -154,24 +154,35 @@ impl TextSession {
             ..Default::default()
         };
         if let Some(id) = self.obj {
-            out.dirty = ed.exec_merging(
-                Command::SetKind {
-                    id,
-                    kind: Kind::Text {
-                        text: new_text,
-                        style,
-                        width,
-                    },
+            let moved = ed
+                .doc
+                .node(id)
+                .and_then(|n| reanchored((&text, &style), (&new_text, &style), width, n.transform));
+            let set = Command::SetKind {
+                id,
+                kind: Kind::Text {
+                    text: new_text,
+                    style,
+                    width,
                 },
-                TEXT_RUN,
-            )?;
+            };
+            let cmd = match moved {
+                Some(transform) => {
+                    Command::Batch(vec![set, Command::SetTransform { id, transform }])
+                }
+                None => set,
+            };
+            out.dirty = ed.exec_merging(cmd, TEXT_RUN)?;
         } else {
             let (at, width) = self.pending.take().expect("pending without object");
             let NewShape {
                 kind,
                 transform,
                 style: paint,
-            } = text_shape(at, &new_text, style, width);
+            } = text_shape(at, &new_text, style.clone(), width);
+            // The click point is the anchor: centred text starts half its width to the left of it.
+            let transform = reanchored(("", &style), (&new_text, &style), width, transform)
+                .unwrap_or(transform);
             let id = ed.doc.alloc_id();
             let index = ed.doc.node(parent).map_or(0, |n| n.kind.children().len());
             let node = Node::new(id, kind)
@@ -261,6 +272,38 @@ impl TextSession {
     }
 }
 
+/// How far along its own width the anchor of point text sits: the left edge, the middle or the
+/// right edge. Justified text has no box to spread in, so it anchors left.
+fn anchor_factor(a: Align) -> f64 {
+    match a {
+        Align::Start | Align::Justify => 0.0,
+        Align::Center => 0.5,
+        Align::End => 1.0,
+    }
+}
+
+/// Point text keeps its aligned anchor where it was while it changes width: centred text grows
+/// both ways around its middle and right-aligned text grows to the left. This is the transform
+/// that does it (area text has a fixed box and needs none).
+fn reanchored(
+    old: (&str, &TextStyle),
+    new: (&str, &TextStyle),
+    width: Option<f64>,
+    transform: Affine,
+) -> Option<Affine> {
+    if width.is_some() {
+        return None;
+    }
+    let f = anchor_factor(new.1.align);
+    if f == 0.0 {
+        return None;
+    }
+    let before = layout(old.0, old.1, None).width;
+    let after = layout(new.0, new.1, None).width;
+    let dx = -(after - before) * f;
+    (dx.abs() > 1e-9).then(|| transform * Affine::translate((dx, 0.0)))
+}
+
 impl Editor {
     /// Change the style of each text object in `ids` (others are skipped) as one undo step.
     /// Returns the area to repaint, or `None` when nothing was text.
@@ -273,12 +316,19 @@ impl Editor {
         for &id in ids {
             if let Some(Node {
                 kind: Kind::Text { text, style, width },
+                transform,
                 ..
             }) = self.doc.node(id)
             {
                 let mut s = style.clone();
                 change(&mut s);
                 if &s != style {
+                    // A new size or weight changes the width: keep the aligned anchor in place.
+                    if let Some(transform) =
+                        reanchored((text, style), (text, &s), *width, *transform)
+                    {
+                        cmds.push(Command::SetTransform { id, transform });
+                    }
                     cmds.push(Command::SetKind {
                         id,
                         kind: Kind::Text {

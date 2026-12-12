@@ -301,3 +301,132 @@ fn area_text_session_wraps_and_keeps_its_width() {
     };
     assert_eq!(*width, Some(120.0));
 }
+
+/// The world position of the text's anchor line: the left edge, the middle or the right edge of
+/// its box, at the object's origin row.
+fn anchor_x(ed: &Editor, id: ObjId, f: f64) -> f64 {
+    let n = ed.doc.node(id).unwrap();
+    let w = n.kind.local_bounds().unwrap().width();
+    (ed.doc.world_transform(id).unwrap() * Point::new(w * f, 0.0)).x
+}
+
+fn style_with(align: Align) -> TextStyle {
+    TextStyle {
+        align,
+        ..TextStyle::default()
+    }
+}
+
+#[test]
+fn centred_point_text_grows_both_ways_around_the_click_point() {
+    let (mut ed, layer) = setup();
+    let mut s = TextSession::start_new(
+        &mut ed,
+        Point::new(300.0, 60.0),
+        None,
+        style_with(Align::Center),
+    );
+    type_str(&mut s, &mut ed, layer, "Hi");
+    let id = s.object().unwrap();
+    assert!(
+        (anchor_x(&ed, id, 0.5) - 300.0).abs() < 1e-6,
+        "{}",
+        anchor_x(&ed, id, 0.5)
+    );
+    // Longer and longer words: the middle never moves.
+    type_str(&mut s, &mut ed, layer, " there, a much longer line");
+    assert!((anchor_x(&ed, id, 0.5) - 300.0).abs() < 1e-6);
+    // Deleting shrinks it back around the same middle.
+    for _ in 0..20 {
+        s.key(&mut ed, layer, Key::Backspace, false).unwrap();
+    }
+    assert!((anchor_x(&ed, id, 0.5) - 300.0).abs() < 1e-6);
+}
+
+#[test]
+fn right_aligned_point_text_grows_to_the_left() {
+    let (mut ed, layer) = setup();
+    let mut s = TextSession::start_new(
+        &mut ed,
+        Point::new(400.0, 60.0),
+        None,
+        style_with(Align::End),
+    );
+    type_str(&mut s, &mut ed, layer, "Total: 12");
+    let id = s.object().unwrap();
+    assert!((anchor_x(&ed, id, 1.0) - 400.0).abs() < 1e-6);
+    type_str(&mut s, &mut ed, layer, "345.67");
+    assert!((anchor_x(&ed, id, 1.0) - 400.0).abs() < 1e-6);
+}
+
+#[test]
+fn left_aligned_and_justified_point_text_keep_their_left_edge() {
+    for a in [Align::Start, Align::Justify] {
+        let (mut ed, layer) = setup();
+        let mut s = TextSession::start_new(&mut ed, Point::new(100.0, 60.0), None, style_with(a));
+        type_str(&mut s, &mut ed, layer, "abc");
+        let id = s.object().unwrap();
+        type_str(&mut s, &mut ed, layer, " and more words");
+        assert!((anchor_x(&ed, id, 0.0) - 100.0).abs() < 1e-6, "{a:?}");
+    }
+}
+
+#[test]
+fn editing_a_centred_label_keeps_its_middle_and_undoes_in_one_step() {
+    let (mut ed, layer) = setup();
+    let mut s = TextSession::start_new(
+        &mut ed,
+        Point::new(200.0, 60.0),
+        None,
+        style_with(Align::Center),
+    );
+    type_str(&mut s, &mut ed, layer, "Label");
+    let id = s.object().unwrap();
+    ed.seal();
+    let before = ed.doc.node(id).unwrap().transform;
+    // Select the whole word and replace it with something much longer.
+    s.key(&mut ed, layer, Key::TextStart, false).unwrap();
+    s.key(&mut ed, layer, Key::TextEnd, true).unwrap();
+    type_str(&mut s, &mut ed, layer, "A completely different title");
+    assert_eq!(text_of(&ed, id), "A completely different title");
+    assert!((anchor_x(&ed, id, 0.5) - 200.0).abs() < 1e-6);
+    // One undo step puts both the words and the position back.
+    ed.undo().unwrap();
+    assert_eq!(text_of(&ed, id), "Label");
+    assert_eq!(ed.doc.node(id).unwrap().transform, before);
+    assert!((anchor_x(&ed, id, 0.5) - 200.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_bigger_size_keeps_the_aligned_anchor_and_area_text_is_untouched() {
+    let (mut ed, layer) = setup();
+    let mut s = TextSession::start_new(
+        &mut ed,
+        Point::new(300.0, 60.0),
+        None,
+        style_with(Align::Center),
+    );
+    type_str(&mut s, &mut ed, layer, "Heading");
+    let id = s.object().unwrap();
+    ed.restyle_text(&[id], |st| st.size *= 2.0).unwrap();
+    assert!((anchor_x(&ed, id, 0.5) - 300.0).abs() < 1e-6);
+    // Switching the alignment does not move the text.
+    let before = ed.doc.node(id).unwrap().transform;
+    ed.restyle_text(&[id], |st| st.align = Align::End).unwrap();
+    assert_eq!(ed.doc.node(id).unwrap().transform, before);
+
+    // Area text has a fixed box: typing never moves it.
+    let (mut ed, layer) = setup();
+    let mut s = TextSession::start_new(
+        &mut ed,
+        Point::new(50.0, 60.0),
+        Some(200.0),
+        style_with(Align::Center),
+    );
+    type_str(&mut s, &mut ed, layer, "wrapped text in a box");
+    let id = s.object().unwrap();
+    assert_eq!(
+        ed.doc.node(id).unwrap().transform,
+        kurbo::Affine::translate((50.0, 60.0))
+    );
+}
