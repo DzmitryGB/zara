@@ -465,8 +465,11 @@ ApplicationWindow {
     Action { id: actPasteInPlace; text: "Paste in P&lace"; shortcut: "Ctrl+Shift+V"; enabled: !tool.dragging; onTriggered: root.pasteClipboard(true) }
     Action { id: actDuplicate; text: "&Duplicate"; shortcut: "Ctrl+D"; enabled: root.canCopy; onTriggered: backend.duplicate() }
     Action { id: actDelete; text: "&Delete"; shortcut: StandardKey.Delete; enabled: root.deleteObjects; onTriggered: backend.deleteSelection() }
-    // Path operations on the selected shapes; the result is reported in the panel.
+    // Path operations on the selected shapes; a refusal is reported in a small message at the bottom of the canvas.
     property string pathOpStatus: ""
+    // The message goes away by itself after a few seconds (it also goes when the selection changes).
+    onPathOpStatusChanged: if (pathOpStatus !== "") toastTimer.restart()
+    Timer { id: toastTimer; interval: 5000; repeat: false; onTriggered: root.pathOpStatus = "" }
     function pathOp(op) {
         var r = backend.booleanOp(op)
         pathOpStatus = r === 0 ? "" : r === 1 ? "Select at least two shapes." : r === 2 ? "Nothing would be left, so nothing was changed." : "That could not be done."
@@ -548,8 +551,14 @@ ApplicationWindow {
     Shortcut { sequences: ["Ctrl+Y"]; enabled: backend.canRedo && !tool.dragging; onActivated: backend.redo() }
     Shortcut { sequences: ["Ctrl+="]; onActivated: actZoomIn.trigger() }
 
-    menuBar: MenuBar {
-        visible: !root.chromeHidden
+    // The menus: not the window's own menu bar but the first thing in the options bar's row, so the
+    // properties start right after "View" and the whole strip hides and shows together.
+    MenuBar {
+        id: mainMenu
+        parent: optbar.menuSlot
+        height: 24
+        background: Item {}
+        delegate: MenuBarItem { implicitHeight: 24; topPadding: 0; bottomPadding: 0 }
         Menu {
             title: "&File"
             MenuItem { action: actNew }
@@ -627,9 +636,6 @@ ApplicationWindow {
     SidePanel {
         id: panel
         backend: backend
-        pathStatus: root.pathOpStatus
-        onPathOp: (op) => root.pathOp(op)
-        onPathCommand: (name) => root.pathCmd(name)
         anchors { right: parent.right; top: parent.top; bottom: parent.bottom; rightMargin: root.chromeHidden ? -width : 0 }
         // It slides out toward its edge and fades; the canvas takes the freed space at once (a
         // canvas that resized on every animation frame would re-render on every frame).
@@ -1419,6 +1425,25 @@ ApplicationWindow {
         }
 
         // The zoom, Fit and the snap toggles, floating at the bottom-right.
+        // The message for an operation that did nothing ("Select at least two shapes.", "Already there.").
+        Rectangle {
+            id: toast
+            objectName: "toast"
+            z: 20
+            anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 18 }
+            width: toastLabel.implicitWidth + 32
+            height: 30
+            radius: 15
+            color: Theme.glass
+            border.color: Theme.divider
+            opacity: root.pathOpStatus !== "" ? 1 : 0
+            visible: opacity > 0.01
+            Behavior on opacity { NumberAnimation { duration: 140 } }
+            Label { id: toastLabel; anchors.centerIn: parent; text: root.pathOpStatus; color: Theme.text; font.pixelSize: 12 }
+            // A click dismisses it, and does not reach the canvas under it.
+            MouseArea { anchors.fill: parent; onClicked: root.pathOpStatus = "" }
+        }
+
         StatusPill {
             id: pill
             z: 20
@@ -1460,6 +1485,7 @@ ApplicationWindow {
     OptionsBar {
         id: optbar
         backend: backend
+        menuWidth: mainMenu.implicitWidth
         z: 10
         rectActive: root.activeTool === 0 || backend.rectSelected
         textActive: root.activeTool === 7 || backend.textEditing
@@ -2490,11 +2516,11 @@ ApplicationWindow {
                              tc.keyClick(Qt.Key_Z, Qt.ControlModifier) },
                 function() { var k = find(optbar, "strokeChip")
                              console.log("steadycheck Ctrl+Z: stroke lit=" + k.active + " styleStrokeOn=" + backend.styleStrokeOn + " (expect back to the first state)") },
-                function() { root.menuBar.menuAt(2).popup(60, 0) },
-                function() { var vm = root.menuBar.menuAt(2)
+                function() { mainMenu.menuAt(2).popup(60, 0) },
+                function() { var vm = mainMenu.menuAt(2)
                              console.log("steadycheck object menu opened=" + vm.opened + " title=" + vm.title)
                              vm.contentItem.grabToImage(function(r) { r.saveToFile("target/menu-object.png") }) },
-                function() { root.menuBar.menuAt(2).close() },
+                function() { mainMenu.menuAt(2).close() },
                 function() { chip("gridChip"); chip("snapChip") },
                 function() { var g = find(pill, "gridChip"), s = find(pill, "snapChip")
                              console.log("steadycheck clicked Grid and Snap: grid=" + actGrid.checked + " snap=" + actObjSnap.checked + " chips lit " + g.active + "/" + s.active + " objects=" + backend.objectCount + " (Snap starts on, so expect grid on and snap off, 1 object)") },
@@ -2679,6 +2705,14 @@ ApplicationWindow {
                 function() { log("typed 999 in angle then Tab (expect refused: still -90.00, box back to -90, focus on W)") },
                 function() { tc.keyClick(Qt.Key_Escape); tc.mouseClick(tool, tl * 0.92, th * 0.92, Qt.LeftButton, Qt.NoModifier) },
                 function() { log("clicked empty canvas (expect nothing selected, boxes disabled, angle box disabled)") },
+                function() { var b = find(optbar, "fadeButton"); tc.mouseClick(b, b.width / 2, b.height / 2, Qt.LeftButton, Qt.NoModifier) },
+                function() { var mn = optbar.fadeMenuPopup
+                             console.log("sizecheck nothing selected, clicked Transparency: menu opened=" + mn.opened + " entries enabled=" + mn.itemAt(0).enabled + "," + mn.itemAt(1).enabled + "," + mn.itemAt(2).enabled + "," + mn.itemAt(3).enabled + " texts=" + mn.itemAt(0).text + "/" + mn.itemAt(1).text + "/" + mn.itemAt(2).text + "/" + mn.itemAt(3).text + " (expect opened, all disabled, plain names)")
+                             mn.contentItem.grabToImage(function(r) { r.saveToFile("target/menu-fade-off.png") }) },
+                function() { optbar.fadeMenuPopup.close() },
+                function() { console.log("sizecheck the side panel at start: expanded=" + panel.expanded + " width=" + panel.width + " layers open=" + panel.layersOpen) },
+                function() { var l = find(panel, "layersStrip"); tc.mouseClick(l, l.width / 2, l.height / 2, Qt.LeftButton, Qt.NoModifier) },
+                function() { console.log("sizecheck clicked the Layers label: expanded=" + panel.expanded + " width=" + panel.width + " layers open=" + panel.layersOpen + " (expect both open)") },
             ]
             if (stage % 2 === 0) {
                 var i = stage / 2
@@ -2702,7 +2736,7 @@ ApplicationWindow {
             var tl = canvas.width, th = canvas.height
             function state() {
                 return "hidden=" + root.chromeHidden + " dock=" + (dock.visible ? "on" : "off") + " panel=" + (panel.visible ? "on" : "off")
-                       + " menu=" + (root.menuBar.visible ? "on" : "off") + " snap=" + (pill.visible ? "on" : "off")
+                       + " menu=" + (mainMenu.visible ? "on" : "off") + " snap=" + (pill.visible ? "on" : "off")
                        + " canvas=" + Math.round(canvas.width) + "x" + Math.round(canvas.height) + " window=" + root.width + "x" + root.height
             }
             function log(what) { console.log("tabcheck " + what + ": " + state() + " tool=" + root.activeTool + " objects=" + backend.objectCount) }
@@ -2712,7 +2746,7 @@ ApplicationWindow {
                     tc.mouseMove(tool, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10, 0, Qt.LeftButton)
                 tc.mouseRelease(tool, x1, y1, Qt.LeftButton, Qt.NoModifier)
             }
-            function animating() { return root.chromeHidden ? (dock.visible || panel.visible || root.menuBar.visible) : (dock.opacity < 0.99 || panel.opacity < 0.99) }
+            function animating() { return root.chromeHidden ? (dock.visible || panel.visible || mainMenu.visible) : (dock.opacity < 0.99 || panel.opacity < 0.99) }
             // Re-run this step on the next tick while something is still sliding.
             function settle() { if (animating() && stash[0]++ < 80) stage -= 2 }
             function pacing(what) {
@@ -2875,6 +2909,12 @@ ApplicationWindow {
                 if (!it || !it.visible) { console.log("fadecheck MISSING or hidden control " + name); return }
                 tc.mouseClick(it, it.width * (fx === undefined ? 0.5 : fx), it.height / 2, Qt.LeftButton, Qt.NoModifier)
             }
+            // Choose entry `k` of the transparency menu, which the step before opened.
+            function pick(k) {
+                var it = optbar.fadeMenuPopup.itemAt(k)
+                if (!optbar.fadeMenuPopup.opened || !it) { console.log("fadecheck menu not open or entry " + k + " missing"); return }
+                tc.mouseClick(it, it.width / 2, it.height / 2, Qt.LeftButton, Qt.NoModifier)
+            }
             function slide(row, fx) { var r = find(optbar, row); if (!r || !r.visible) { console.log("fadecheck MISSING or hidden " + row); return }
                                       tc.mouseClick(r.slider, r.slider.width * fx, r.slider.height / 2, Qt.LeftButton, Qt.NoModifier) }
             var C = Qt.ControlModifier, CS = Qt.ControlModifier | Qt.ShiftModifier
@@ -2884,14 +2924,24 @@ ApplicationWindow {
                 function() { drag(tl * 0.15, th * 0.15, tl * 0.85, th * 0.85); backend.setFill("#263238", true) },
                 function() { drag(tl * 0.25, th * 0.25, tl * 0.75, th * 0.75); backend.setFill("#e53935", true)
                              root.activeTool = -1; log("two rectangles, the red one selected (expect mode 0)") },
-                function() { click("fadeMode1");  log("clicked Flat (expect mode 1, 50%)") },
+                // A real hand moves onto the button, rests there until the tooltip shows, then clicks.
+                function() { var b = find(optbar, "fadeButton"); tc.mouseMove(b, b.width / 2, b.height / 2) },
+                function() { },
+                function() { },
+                function() { var b = find(optbar, "fadeButton")
+                             console.log("fadecheck hovering: tooltip shown=" + b.ToolTip.visible) },
+                function() { click("fadeButton") },
+                function() { console.log("fadecheck after the click: menu opened=" + optbar.fadeMenuPopup.opened + " visible=" + optbar.fadeMenuPopup.visible) },
+                function() { pick(1); log("chose Flat (expect mode 1, 50%)") },
                 function() { slide("fadeFlat", 0.8); log("flat slider clicked 80% across (expect about 85: the handle takes some of the width)") },
-                function() { click("fadeMode2");  log("clicked Linear (expect mode 2, start kept at about 85, end 0)") },
+                function() { click("fadeButton") },
+                function() { pick(2); log("chose Linear (expect mode 2, start kept at about 85, end 0)") },
                 function() { slide("fadeEnd", 0.99); log("end slider clicked at the far right (expect end about 100)") },
                 function() { slide("fadeStart", 0.012); log("start slider clicked at its far left, 1 px in (expect start 0)") },
                 function() { click("fadeSwap");   log("clicked Swap (expect start 100, end 0)") },
                 function() { slide("fadeAngle", 0.25); log("angle slider a quarter of the way (expect 90, snapped to 5 degree steps)") },
-                function() { click("fadeMode3");  log("clicked Radial (expect mode 3, start 100, end 0, angle 0)") },
+                function() { click("fadeButton") },
+                function() { pick(3); log("chose Radial (expect mode 3, start 100, end 0, angle 0)") },
                 // Eight undo steps: Flat, its slider, Linear, end, start, Swap, the angle and Radial. The last
                 // thing clicked was the Radial button, so this is Ctrl+Z straight after using the panel.
                 function() { for (var i = 0; i < 8; i++) tc.keyClick(Qt.Key_Z, C) },
@@ -2914,6 +2964,11 @@ ApplicationWindow {
                 function() { log("Ctrl+Y press 4, canRedo=" + backend.canRedo) },
                 function() { slide("fadeStart", 0.5); tc.keyClick(Qt.Key_Z, C) },
                 function() { log("start slider clicked, then one Ctrl+Z straight away (expect start back to 100, no stuck focus)") },
+                function() { var b = find(optbar, "fadeButton")
+                             console.log("fadecheck while selected: button text='" + b.text + "' lit=" + b.active + " fadeStart visible=" + find(optbar, "fadeStart").visible + " swap visible=" + find(optbar, "fadeSwap").visible)
+                             backend.clearSelection() },
+                function() { var b = find(optbar, "fadeButton")
+                             console.log("fadecheck after deselecting: selected=" + backend.selectionCount + " button text='" + b.text + "' lit=" + b.active + " fadeStart visible=" + find(optbar, "fadeStart").visible + " swap visible=" + find(optbar, "fadeSwap").visible + " (expect no text, not lit, sliders hidden)") },
             ]
             if (stage % 2 === 0) {
                 var i = stage / 2
@@ -2925,7 +2980,7 @@ ApplicationWindow {
                 stage++
                 if (n === steps.length - 1) root.closeConfirmed = true   // the document is modified; quit without asking
                 // After Flat, Linear (once both sliders are set) and Radial, also save the options bar.
-                var panelToo = n === 4 || n === 8 || n === 10
+                var panelToo = n === 9 || n === 14 || n === 17
                 save("f" + n, panelToo ? function() { save("p" + n, null, true, optbar) } : null, n < steps.length - 1)
             }
         }

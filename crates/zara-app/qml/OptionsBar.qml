@@ -30,6 +30,11 @@ Rectangle {
     readonly property bool hasSel: backend.selectionCount > 0
     // The colour popup (fill or stroke), for the scenarios to look at.
     readonly property alias pickerPopup: pop
+    // The transparency menu, for the scenarios.
+    readonly property alias fadeMenuPopup: fadeMenu
+    // Where the window's menu (File, Edit, Object, View) sits: first in the row, with the properties after it.
+    property real menuWidth: 0
+    readonly property alias menuSlot: menuSlotItem
 
     color: Theme.window
     implicitHeight: Math.max(flow.implicitHeight, extraRow.implicitHeight) + 12
@@ -72,6 +77,8 @@ Rectangle {
         property real maximum: 1000000
         property alias field: tf
         property bool active: true
+        // The box's own width: the number boxes that hold short numbers are narrower.
+        property real boxWidth: 74
         signal committed(real v)
         spacing: 4
         enabled: active
@@ -82,8 +89,13 @@ Rectangle {
         Label { text: nb.label; visible: text !== ""; anchors.verticalCenter: parent.verticalCenter }
         TextField {
             id: tf
-            width: 74
-            height: 28
+            width: nb.boxWidth
+            height: 24
+            leftPadding: nb.boxWidth < 74 ? 5 : 8
+            rightPadding: nb.boxWidth < 74 ? 5 : 8
+            topPadding: 0
+            bottomPadding: 0
+            verticalAlignment: TextInput.AlignVCenter
             selectByMouse: true
             horizontalAlignment: Text.AlignRight
             ToolTip.visible: nb.tip !== "" && hovered && !activeFocus
@@ -126,7 +138,7 @@ Rectangle {
         Slider {
             id: sld
             width: 86
-            height: 28
+            height: 24
             anchors.verticalCenter: parent.verticalCenter
             from: 0; to: fr.to; stepSize: fr.step
             snapMode: Slider.SnapAlways
@@ -147,7 +159,7 @@ Rectangle {
         id: ab
         property string mode: "start"
         property string tip: ""
-        width: 32; height: 28; padding: 0
+        width: 32; height: 24; padding: 0
         focusPolicy: Qt.NoFocus
         checkable: true
         ToolTip.visible: hovered
@@ -237,17 +249,26 @@ Rectangle {
             // its own gap after it as right padding, and a hidden group takes no room at all.
             spacing: 4
 
+            Item { id: menuSlotItem; width: bar.menuWidth + 8; height: 24 }
+
             // ---- Size ----
             Row {
                 id: sizeRow
                 spacing: 4
                 rightPadding: 12
                 readonly property bool has: bar.hasSel && bar.backend.geomW > 0
+                // One label for the pair, then width, the proportion link, height.
+                Label {
+                    text: "W\u00d7H"
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Theme.textDim
+                }
                 NumberBox {
                     id: wBox
                     objectName: "sizeW"
                     tip: "Width of the selection in pixels, without strokes"
-                    label: "W"
+                    label: ""
+                    boxWidth: 46
                     value: bar.backend.geomW
                     active: sizeRow.has
                     onCommitted: (v) => {
@@ -260,7 +281,7 @@ Rectangle {
                 Item {
                     id: chain
                     objectName: "sizeLink"
-                    width: 30; height: 28
+                    width: 30; height: 24
                     opacity: sizeRow.has ? 1 : 0.45
                     Rectangle {
                         width: 14; height: 9; radius: 4.5; y: 9.5; x: bar.linked ? 4.5 : 1
@@ -288,7 +309,8 @@ Rectangle {
                     id: hBox
                     objectName: "sizeH"
                     tip: "Height of the selection in pixels, without strokes"
-                    label: "H"
+                    label: ""
+                    boxWidth: 46
                     value: bar.backend.geomH
                     active: sizeRow.has && bar.backend.geomH > 0
                     onCommitted: (v) => {
@@ -301,7 +323,8 @@ Rectangle {
                     id: aBox
                     objectName: "sizeAngle"
                     tip: "Rotation of the selected object in degrees, clockwise. Type an angle to turn it about its centre."
-                    label: "\u2220"
+                    label: "\u03c6"
+                    boxWidth: 60
                     unit: "\u00b0"
                     minimum: -360
                     maximum: 360
@@ -334,6 +357,7 @@ Rectangle {
                 NumberBox {
                     objectName: "strokeWidth"
                     tip: "Stroke width in pixels"
+                    boxWidth: 46
                     value: bar.backend.styleStrokeWidth
                     minimum: 0
                     active: bar.hasSel && bar.backend.styleStrokeOn
@@ -346,6 +370,7 @@ Rectangle {
             NumberBox {
                 objectName: "radiusBox"
                 tip: "Corner radius in pixels, for the selected rectangles and ones you draw next"
+                boxWidth: 46
                 rightPadding: 12
                 visible: bar.rectActive
                 label: "Radius"
@@ -366,7 +391,7 @@ Rectangle {
                 ComboBox {
                     id: familyBox
                     objectName: "fontFamily"
-                    width: 170; height: 28
+                    width: 170; height: 24
                     focusPolicy: Qt.NoFocus
                     model: ["Default sans-serif"].concat(bar.fonts)
                     displayText: bar.ts.family === undefined || bar.ts.family === "" ? "Default sans-serif" : bar.ts.family
@@ -383,7 +408,7 @@ Rectangle {
                 Button {
                     objectName: "textBold"
                     text: "B"; font.bold: true; checkable: true; focusPolicy: Qt.NoFocus
-                    width: 32; height: 28; padding: 0
+                    width: 32; height: 24; padding: 0
                     checked: bar.ts.weight !== undefined && bar.ts.weight >= 600
                     onClicked: bar.textStyle(JSON.stringify({ weight: checked ? 700 : 400 }))
                     ToolTip.visible: hovered; ToolTip.delay: 400; ToolTip.text: "Bold"
@@ -391,7 +416,7 @@ Rectangle {
                 Button {
                     objectName: "textItalic"
                     text: "I"; font.italic: true; checkable: true; focusPolicy: Qt.NoFocus
-                    width: 32; height: 28; padding: 0
+                    width: 32; height: 24; padding: 0
                     checked: bar.ts.italic === true
                     onClicked: bar.textStyle(JSON.stringify({ italic: checked }))
                     ToolTip.visible: hovered; ToolTip.delay: 400; ToolTip.text: "Italic"
@@ -434,7 +459,7 @@ Rectangle {
                 rightPadding: 12
                 Button {
                     objectName: "nodeSmooth"
-                    height: 28; padding: 8
+                    height: 24; padding: 8
                     text: bar.backend.nodeSmooth ? "Make corner" : "Make smooth"
                     enabled: bar.backend.nodeSelected
                     focusPolicy: Qt.NoFocus
@@ -444,7 +469,7 @@ Rectangle {
                 }
                 Button {
                     objectName: "nodeBreak"
-                    height: 28; padding: 8
+                    height: 24; padding: 8
                     text: "Break"
                     enabled: bar.backend.nodeSelected
                     focusPolicy: Qt.NoFocus
@@ -465,56 +490,70 @@ Rectangle {
                 id: fadeGroup
                 spacing: 8
                 rightPadding: 12
-                enabled: bar.hasSel
-                opacity: bar.hasSel ? 1 : 0.45
                 // 0 none, 1 flat, 2 linear, 3 radial.
-                readonly property int mode: bar.backend.transparencyMode
+                // Nothing selected means no transparency to show, whatever the last selection had.
+                readonly property int mode: bar.hasSel ? bar.backend.transparencyMode : 0
                 readonly property bool fades: mode >= 2
-                // The universal transparency mark: a small chequerboard.
-                Item {
-                    objectName: "fadeIcon"
-                    width: 22; height: 22
+                // One button, always there. Its icon is a square split along a diagonal, one half solid and
+                // the other chequered; once there is transparency it turns blue and names the kind (Flat,
+                // Linear or Radial). It opens the menu to change it, also with nothing selected, where the
+                // entries are greyed out so the menu can still be looked at.
+                Chip {
+                    id: fadeButton
+                    objectName: "fadeButton"
                     anchors.verticalCenter: parent.verticalCenter
-                    Rectangle { anchors.fill: parent; radius: 3; color: "white"; border.color: Theme.border; border.width: 1 }
-                    Repeater {
-                        model: [[1, 1], [2, 2], [1, 3], [3, 1], [3, 3]]
-                        delegate: Rectangle {
-                            required property var modelData
-                            x: modelData[0] * 5 + 1; y: modelData[1] * 5 + 1
-                            width: 5; height: 5
-                            color: "#c4c4c4"
-                            visible: x < 19 && y < 19
+                    implicitHeight: 24
+                    caret: true
+                    leadingWidth: 16
+                    quiet: fadeMenu.opened
+                    text: fadeGroup.mode === 0 ? "" : ["", "Flat", "Linear", "Radial"][fadeGroup.mode]
+                    active: fadeGroup.mode > 0
+                    tip: "Transparency"
+                    onClicked: fadeMenu.opened ? fadeMenu.close() : fadeMenu.popup(fadeButton, 0, fadeButton.height + 4)
+                    Canvas {
+                        id: fadeIcon
+                        objectName: "fadeIcon"
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 16; height: 16
+                        property color ink: fadeButton.active || fadeButton.hovered ? "#ffffff" : Theme.text
+                        onInkChanged: requestPaint()
+                        onPaint: {
+                            var c = getContext("2d")
+                            c.reset()
+                            var s = String(ink)
+                            c.strokeStyle = s; c.lineWidth = 1.2
+                            c.strokeRect(0.6, 0.6, 14.8, 14.8)
+                            // One half solid: above the diagonal from the top right to the bottom left.
+                            c.fillStyle = s
+                            c.beginPath(); c.moveTo(1, 1); c.lineTo(15, 1); c.lineTo(1, 15); c.closePath(); c.fill()
+                            // The other half chequered: 4 by 4 squares of 3.5 px, every other one filled.
+                            c.save()
+                            c.beginPath(); c.moveTo(15, 1); c.lineTo(15, 15); c.lineTo(1, 15); c.closePath(); c.clip()
+                            for (var y = 0; y < 4; y++)
+                                for (var x = 0; x < 4; x++)
+                                    if ((x + y) % 2 === 0) c.fillRect(1 + x * 3.5, 1 + y * 3.5, 3.5, 3.5)
+                            c.restore()
                         }
                     }
-                    MouseArea { id: fadeIconHover; anchors.fill: parent; hoverEnabled: true }
-                    ToolTip.visible: fadeIconHover.containsMouse
-                    ToolTip.delay: 400
-                    ToolTip.text: "Transparency"
                 }
-                Row {
-                    id: modeRow
-                    spacing: 2
-                    anchors.verticalCenter: parent.verticalCenter
+                Menu {
+                    id: fadeMenu
+                    objectName: "fadeMenu"
+                    // Closes on Escape or a press elsewhere; not on a release that lands off the button,
+                    // which a click that drifts a little would otherwise count as.
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
                     Repeater {
                         model: ["None", "Flat", "Linear", "Radial"]
-                        delegate: Button {
+                        delegate: MenuItem {
                             required property int index
                             required property string modelData
                             objectName: "fadeMode" + index
-                            width: 54; height: 28
-                            padding: 4
+                            enabled: bar.hasSel     // greyed out with nothing selected
                             text: modelData
-                            focusPolicy: Qt.NoFocus
-                            highlighted: fadeGroup.mode === index
-                            onClicked: bar.backend.applyTransparencyMode(index)
-                            ToolTip.visible: hovered
-                            ToolTip.delay: 400
-                            ToolTip.text: [
-                                "Solid: no transparency",
-                                "The same transparency over the whole shape",
-                                "Fade from one value to another across the shape",
-                                "Fade from the middle out to the edge, following the shape"
-                            ][index]
+                            checkable: true
+                            checked: fadeGroup.mode === index
+                            autoExclusive: true
+                            onTriggered: bar.backend.applyTransparencyMode(index)
                         }
                     }
                 }
@@ -538,7 +577,7 @@ Rectangle {
                     objectName: "fadeSwap"
                     visible: fadeGroup.fades
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 34; height: 28
+                    width: 34; height: 24
                     padding: 2
                     text: "⇄"
                     focusPolicy: Qt.NoFocus

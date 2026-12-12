@@ -6,7 +6,7 @@ import QtQuick
 QtObject {
     // Surfaces, from the back to the front.
     readonly property color window: "#1f2024"          // the options bar and the side panel
-    readonly property color field: "#17181b"           // text boxes, sunk into the surface
+    readonly property color field: "#3b3e47"           // text boxes: lighter than the bar around them
     readonly property color surface: "#2a2c33"         // buttons, raised
     readonly property color surfaceHover: "#343740"
     readonly property color row: "#2a2c33"             // a panel row under the pointer

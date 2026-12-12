@@ -2,15 +2,18 @@ import QtQuick
 import QtQuick.Controls
 
 // The right-hand panel: collapsible sections, and the whole panel folds to a thin strip. Fill, stroke,
-// size and transparency live in the options bar; this holds the path operations and layers.
+// size and transparency live in the options bar, and the path operations are in the Object menu; this holds the layers.
 Rectangle {
     id: panel
     required property var backend
-    property bool expanded: true
-    // Path operations are run by the window (they share actions with the menu).
-    signal pathOp(int op)
-    signal pathCommand(string name)
-    property string pathStatus: ""
+    // Folded to a thin strip until the user opens it.
+    property bool expanded: false
+    // Open the panel with the Layers section open (what a click on the folded strip's label does).
+    readonly property bool layersOpen: layersSection.expanded
+    function openLayers() {
+        panel.expanded = true
+        layersSection.expanded = true
+    }
 
     width: expanded ? 248 : 26
     color: Theme.window
@@ -28,6 +31,32 @@ Rectangle {
         ToolTip.text: panel.expanded ? "Collapse panel" : "Expand panel"
     }
 
+    // On the folded strip: the name of what is inside, written sideways. A click opens the panel on it.
+    Item {
+        id: stripLabel
+        objectName: "layersStrip"
+        visible: !panel.expanded
+        anchors { top: fold.bottom; topMargin: 8; left: parent.left; right: parent.right }
+        height: stripText.implicitWidth + 20
+        Label {
+            id: stripText
+            anchors.centerIn: parent
+            rotation: -90
+            text: "Layers"
+            font.bold: true
+            color: stripHover.containsMouse ? Theme.textStrong : Theme.text
+        }
+        MouseArea {
+            id: stripHover
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: panel.openLayers()
+        }
+        ToolTip.visible: stripHover.containsMouse
+        ToolTip.delay: 450
+        ToolTip.text: "Open the Layers panel"
+    }
+
     Flickable {
         anchors { top: fold.bottom; topMargin: 4; left: parent.left; leftMargin: 1; right: parent.right; bottom: parent.bottom }
         visible: panel.expanded
@@ -41,66 +70,10 @@ Rectangle {
             spacing: 6
 
             Section {
-                id: pathOps
-                title: "Path operations"
-                width: column.width
-
-                Grid {
-                    columns: 2
-                    spacing: 6
-                    Repeater {
-                        model: [
-                            { name: "Union", op: 0, tip: "Merge the selected shapes into one" },
-                            { name: "Subtract", op: 1, tip: "Cut the other shapes out of the bottom one" },
-                            { name: "Intersect", op: 2, tip: "Keep only where all the shapes overlap" },
-                            { name: "Exclude", op: 3, tip: "Keep everything except where an even number overlap" }
-                        ]
-                        delegate: Button {
-                            required property var modelData
-                            width: (pathOps.width - 20 - 6) / 2
-                            text: modelData.name
-                            enabled: panel.backend.selectionCount >= 2
-                            onClicked: panel.pathOp(modelData.op)
-                            ToolTip.visible: hovered
-                            ToolTip.text: modelData.tip
-                        }
-                    }
-                }
-                Grid {
-                    columns: 2
-                    spacing: 6
-                    Repeater {
-                        model: [
-                            { name: "Group", cmd: "group", tip: "Group the selected objects (Ctrl+G)" },
-                            { name: "Ungroup", cmd: "ungroup", tip: "Dissolve the selected groups (Ctrl+Shift+G)" },
-                            { name: "To path", cmd: "toPath", tip: "Turn rectangles and ellipses into editable paths" },
-                            { name: "Reverse", cmd: "reverse", tip: "Reverse the direction of the selected paths" },
-                            { name: "Join", cmd: "join", tip: "Join open paths end to end (one path closes itself)" }
-                        ]
-                        delegate: Button {
-                            required property var modelData
-                            width: (pathOps.width - 20 - 6) / 2
-                            text: modelData.name
-                            enabled: panel.backend.selectionCount > 0
-                            onClicked: panel.pathCommand(modelData.cmd)
-                            ToolTip.visible: hovered
-                            ToolTip.text: modelData.tip
-                        }
-                    }
-                }
-                Label {
-                    width: parent.width
-                    wrapMode: Text.WordWrap
-                    color: panel.pathStatus === "" ? Theme.textDim : Theme.warning
-                    text: panel.pathStatus !== "" ? panel.pathStatus
-                          : panel.backend.selectionCount < 2 ? "Select two or more shapes." : ""
-                }
-            }
-
-            Section {
                 id: layersSection
                 title: "Layers"
                 width: column.width
+                expanded: false     // folded when the app starts; click the header to open it
 
                 readonly property var layers: panel.backend.layersJson === "" ? [] : JSON.parse(panel.backend.layersJson)
                 readonly property var active: {
