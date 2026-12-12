@@ -172,7 +172,8 @@ Rectangle {
         }
     }
 
-    // A fill or stroke: a checkbox, and a swatch that opens the colour popup.
+    // A fill or stroke: a button that switches it on and off (lit when on), and a swatch that opens
+    // the colour popup.
     component PaintRow: Row {
         id: pr
         property string which: "fill"
@@ -184,11 +185,14 @@ Rectangle {
         spacing: 4
         enabled: bar.hasSel
         opacity: bar.hasSel ? 1 : 0.45
-        Check {
+        Chip {
+            objectName: pr.which + "Chip"
+            anchors.verticalCenter: parent.verticalCenter
+            implicitHeight: 24
             text: pr.title
-            focusPolicy: Qt.NoFocus
-            checked: pr.on
-            onToggled: pr.toggled(checked)
+            active: pr.on
+            tip: pr.on ? "Turn the " + pr.title.toLowerCase() + " off" : "Turn the " + pr.title.toLowerCase() + " on"
+            onClicked: pr.toggled(!pr.on)
         }
         Rectangle {
             id: sw

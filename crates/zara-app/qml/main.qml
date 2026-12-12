@@ -2476,6 +2476,20 @@ ApplicationWindow {
                 function() { console.log("steadycheck chose 50%: zoomIndex=" + canvas.zoomIndex + " (expect -4) readout='" + find(pill, "zoomReadout").text + "' menu closed=" + !pill.zoomMenuPopup.opened + " fit lit=" + find(pill, "fitChip").active) },
                 function() { chip("fitChip") },
                 function() { console.log("steadycheck Fit again: fit lit=" + find(pill, "fitChip").active + " zoom=" + canvas.scale.toFixed(3)) },
+                function() { var c = find(optbar, "fillChip")
+                             console.log("steadycheck fill chip: text='" + c.text + "' lit=" + c.active + " styleFillOn=" + backend.styleFillOn + " (expect lit, on)")
+                             tc.mouseClick(c, c.width / 2, c.height / 2, Qt.LeftButton, Qt.NoModifier) },
+                function() { var c = find(optbar, "fillChip")
+                             console.log("steadycheck clicked Fill: lit=" + c.active + " styleFillOn=" + backend.styleFillOn + " (expect off, off)")
+                             tc.mouseClick(c, c.width / 2, c.height / 2, Qt.LeftButton, Qt.NoModifier) },
+                function() { var c = find(optbar, "fillChip"), k = find(optbar, "strokeChip")
+                             console.log("steadycheck clicked Fill again: lit=" + c.active + " styleFillOn=" + backend.styleFillOn + " (expect on, on); stroke chip lit=" + k.active + " styleStrokeOn=" + backend.styleStrokeOn)
+                             tc.mouseClick(k, k.width / 2, k.height / 2, Qt.LeftButton, Qt.NoModifier) },
+                function() { var k = find(optbar, "strokeChip")
+                             console.log("steadycheck clicked Stroke: lit=" + k.active + " styleStrokeOn=" + backend.styleStrokeOn + " (expect it flipped)")
+                             tc.keyClick(Qt.Key_Z, Qt.ControlModifier) },
+                function() { var k = find(optbar, "strokeChip")
+                             console.log("steadycheck Ctrl+Z: stroke lit=" + k.active + " styleStrokeOn=" + backend.styleStrokeOn + " (expect back to the first state)") },
                 function() { root.menuBar.menuAt(2).popup(60, 0) },
                 function() { var vm = root.menuBar.menuAt(2)
                              console.log("steadycheck object menu opened=" + vm.opened + " title=" + vm.title)

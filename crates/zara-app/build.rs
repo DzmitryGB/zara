@@ -12,6 +12,7 @@ fn main() {
             QmlFile::from("qml/OptionsBar.qml"),
             QmlFile::from("qml/StatusPill.qml"),
             QmlFile::from("qml/Check.qml"),
+            QmlFile::from("qml/Chip.qml"),
             QmlFile::from("qml/Theme.qml").singleton(true),
         ]))
         .qt_module("Quick")
